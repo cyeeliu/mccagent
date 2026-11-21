@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +38,7 @@ from .base import (
     _terminal_result,
 )
 from .bounded_task_queue import BoundedTaskQueue
+from .execution_registry import CancellationOutcome
 from .worker_pool import WorkerPool
 
 _OLD_TO_NEW_STATUS: dict[RuntimeStatus, str] = {
@@ -260,28 +260,37 @@ class PersistentRuntimeV2:
         task_id: str,
         attempt_id: str,
         reason: str | None = None,
-    ) -> None:
-        cancel_token = self._executions.get(attempt_id)
-        if cancel_token is not None:
-            cancel_token.cancel(reason)
-        future = self._attempt_futures.get(attempt_id)
-        if future is not None and not future.done():
-            # 等待真实执行终止（协作取消），超时后强制取消 future
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(future), timeout=2.0)
-            if not future.done():
-                future.cancel()
+        *,
+        grace_seconds: float = 2.0,
+    ) -> CancellationOutcome:
+        """取消指定 attempt 的真实执行。
+
+        通过 WorkerPool.cancel_attempt 取消真实 worker_task（而非只取消
+        Queue Future）。只有真实执行终止（TERMINATED / ALREADY_TERMINAL）
+        才发布 TASK_CANCELLED 事件；CANCEL_PENDING 时不伪造取消成功。
+        """
+        outcome = await self._worker_pool.cancel_attempt(
+            attempt_id,
+            reason=reason,
+            grace_seconds=grace_seconds,
+        )
 
         if self._teammate is not None:
             self._send("cancel", reason or "cancel")
             self._teammate.notify()
 
-        await self._emit(
-            RuntimeEventType.TASK_CANCELLED,
-            task_id=task_id,
-            attempt_id=attempt_id,
-            payload={"reason": reason} if reason else {},
-        )
+        if outcome in (
+            CancellationOutcome.TERMINATED,
+            CancellationOutcome.ALREADY_TERMINAL,
+        ):
+            await self._emit(
+                RuntimeEventType.TASK_CANCELLED,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                payload={"reason": reason} if reason else {},
+            )
+
+        return outcome
 
     async def pause(self) -> None:
         if self._teammate is not None:

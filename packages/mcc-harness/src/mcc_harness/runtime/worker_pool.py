@@ -9,11 +9,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from mcc_core.runtime.errors import RuntimeStopTimeoutError
 
 from .bounded_task_queue import BoundedTaskQueue
+from .execution_record import RunningExecution
+from .execution_registry import CancellationOutcome, ExecutionRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,7 @@ class WorkerPool:
         self._started = False
         self._stop_event = asyncio.Event()
         self._cancellations: dict[str, Any] = {}
+        self._registry = ExecutionRegistry()
 
     @property
     def max_workers(self) -> int:
@@ -55,6 +59,30 @@ class WorkerPool:
     @property
     def active_workers(self) -> int:
         return sum(1 for w in self._workers if not w.done())
+
+    @property
+    def registry(self) -> ExecutionRegistry:
+        """执行注册表，按 attempt_id 索引真实执行 Task。"""
+        return self._registry
+
+    async def cancel_attempt(
+        self,
+        attempt_id: str,
+        *,
+        reason: str | None = None,
+        grace_seconds: float = 2.0,
+    ) -> CancellationOutcome:
+        """取消指定 attempt 的真实执行 Task。
+
+        先发协作 CancellationToken，grace 期内等待协作退出；
+        超时后强制取消真实 worker_task，再等待终止。
+        只有 worker_task.done() 才返回 TERMINATED，否则 CANCEL_PENDING。
+        """
+        return await self._registry.cancel_attempt(
+            attempt_id,
+            reason=reason,
+            grace_seconds=grace_seconds,
+        )
 
     def start(self) -> None:
         """启动所有 worker。"""
@@ -145,7 +173,12 @@ class WorkerPool:
 
         使用 while True 依赖哨兵（None）退出，确保 stop(drain=True) 时
         worker 会处理完队列中所有任务再退出。
+
+        每次执行包装为独立 asyncio.Task 并登记到 ExecutionRegistry，
+        使 cancel_attempt 能取消真实执行而非只取消 Queue Future。
         """
+        from mcc_harness.execution.cancellation import CancellationToken
+
         while True:
             try:
                 entry = await self._queue.get()
@@ -159,7 +192,31 @@ class WorkerPool:
                 self._queue.task_done()
                 continue
             attempt_id = getattr(task, "attempt_id", None)
-            cancellation = self._cancellations.get(attempt_id) if attempt_id else None
+            cancellation = (
+                self._cancellations.get(attempt_id) if attempt_id else None
+            )
+            if cancellation is None:
+                cancellation = CancellationToken()
+
+            # 创建真实执行 Task 并登记到 registry
+            exec_task = asyncio.ensure_future(
+                self._executor.execute(
+                    task,
+                    emit=None,
+                    cancellation=cancellation,
+                ),
+            )
+            execution = RunningExecution(
+                task_id=getattr(task, "task_id", ""),
+                attempt_id=attempt_id or "",
+                worker_task=exec_task,
+                future=future,
+                cancellation=cancellation,
+                started_at=datetime.now(UTC),
+            )
+            self._registry.register(execution)
+
+            timeout = getattr(task, "timeout_seconds", None)
             try:
                 if self._on_event is not None:
                     await self._on_event(
@@ -167,63 +224,85 @@ class WorkerPool:
                         task_id=getattr(task, "task_id", None),
                         attempt_id=attempt_id,
                     )
-                timeout = getattr(task, "timeout_seconds", None)
-                if timeout is not None:
-                    result = await asyncio.wait_for(
-                        self._executor.execute(
-                            task,
-                            emit=None,
-                            cancellation=cancellation,
-                        ),
-                        timeout=timeout,
-                    )
-                else:
-                    result = await self._executor.execute(
-                        task,
-                        emit=None,
-                        cancellation=cancellation,
-                    )
-                if not future.done():
-                    future.set_result(result)
-                if self._on_event is not None:
-                    from mcc_harness.runtime.event_payload import (
-                        build_result_payload,
-                        result_event_type,
-                    )
-
-                    event_type = result_event_type(result)
-                    task_id = getattr(task, "task_id", None)
-                    attempt_id = getattr(task, "attempt_id", None)
-                    payload = build_result_payload(
-                        task_id or "",
-                        attempt_id or "",
-                        result,
-                    )
-                    await self._on_event(
-                        event_type.value,
-                        task_id=task_id,
-                        attempt_id=attempt_id,
-                        payload=payload,
-                    )
-            except TimeoutError:
-                from mcc_core.runtime.errors import TaskExecutionTimeoutError
-
-                exc = TaskExecutionTimeoutError(
-                    attempt_id or "",
-                    timeout or 0.0,
+                # 用 asyncio.wait 等待 exec_task，不传播 exec_task 自身的
+                # CancelledError 到 worker，从而区分 exec_task 被取消和
+                # worker 自身被取消两种场景。
+                done, _pending = await asyncio.wait(
+                    {exec_task},
+                    timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-                if not future.done():
-                    future.set_exception(exc)
-                if cancellation is not None:
-                    cancellation.cancel("execution timeout")
-                if self._on_event is not None:
-                    await self._on_event(
-                        "task_timed_out",
-                        task_id=getattr(task, "task_id", None),
-                        attempt_id=attempt_id,
-                        payload={"timeout_seconds": timeout},
+                if exec_task not in done:
+                    # 执行超时：取消真实执行 Task
+                    exec_task.cancel()
+                    with contextlib.suppress(
+                        asyncio.CancelledError, TimeoutError,
+                    ):
+                        await asyncio.wait_for(exec_task, timeout=0.5)
+                    from mcc_core.runtime.errors import (
+                        TaskExecutionTimeoutError,
                     )
+
+                    exc = TaskExecutionTimeoutError(
+                        attempt_id or "",
+                        timeout or 0.0,
+                    )
+                    if not future.done():
+                        future.set_exception(exc)
+                    if self._on_event is not None:
+                        await self._on_event(
+                            "task_timed_out",
+                            task_id=getattr(task, "task_id", None),
+                            attempt_id=attempt_id,
+                            payload={"timeout_seconds": timeout},
+                        )
+                elif exec_task.cancelled():
+                    # exec_task 被 cancel_attempt 强制取消：
+                    # 只设置 future，不发事件（由 cancel_task 统一发）
+                    if not future.done():
+                        future.set_exception(asyncio.CancelledError())
+                else:
+                    exc_obj = exec_task.exception()
+                    if exc_obj is not None:
+                        if not future.done():
+                            future.set_exception(exc_obj)
+                        if self._on_event is not None:
+                            await self._on_event(
+                                "task_failed",
+                                task_id=getattr(task, "task_id", None),
+                                attempt_id=attempt_id,
+                                payload={"error": str(exc_obj)},
+                            )
+                    else:
+                        result = exec_task.result()
+                        if not future.done():
+                            future.set_result(result)
+                        if self._on_event is not None:
+                            from mcc_harness.runtime.event_payload import (
+                                build_result_payload,
+                                result_event_type,
+                            )
+
+                            event_type = result_event_type(result)
+                            payload = build_result_payload(
+                                getattr(task, "task_id", "") or "",
+                                attempt_id or "",
+                                result,
+                            )
+                            await self._on_event(
+                                event_type.value,
+                                task_id=getattr(task, "task_id", None),
+                                attempt_id=attempt_id,
+                                payload=payload,
+                            )
             except asyncio.CancelledError:
+                # worker 自身被取消（stop cancel_running=True）
+                if not exec_task.done():
+                    exec_task.cancel()
+                    with contextlib.suppress(
+                        asyncio.CancelledError, TimeoutError,
+                    ):
+                        await asyncio.wait_for(exec_task, timeout=1.0)
                 if not future.done():
                     future.set_exception(asyncio.CancelledError())
                 if self._on_event is not None:
@@ -235,19 +314,10 @@ class WorkerPool:
                             payload={"reason": "worker cancelled"},
                         )
                 raise
-            except Exception as exc:
-                if not future.done():
-                    future.set_exception(exc)
-                if self._on_event is not None:
-                    await self._on_event(
-                        "task_failed",
-                        task_id=getattr(task, "task_id", None),
-                        attempt_id=getattr(task, "attempt_id", None),
-                        payload={"error": str(exc)},
-                    )
             finally:
                 if attempt_id is not None:
                     self._cancellations.pop(attempt_id, None)
+                    self._registry.remove(attempt_id)
                 self._queue.task_done()
 
 
