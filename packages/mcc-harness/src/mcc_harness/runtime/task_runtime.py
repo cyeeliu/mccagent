@@ -127,6 +127,9 @@ class TaskRuntime:
         from mcc_harness.execution.cancellation import CancellationToken
 
         cancel_token = CancellationToken()
+        # PR-17: submit 内同步登记 token（按 attempt_id），消除立即取消竞态。
+        # 旧实现在 _execute 协程内才登记，submit 返回后立即 cancel_task 会错过 token。
+        self._cancel_tokens[task.attempt_id] = cancel_token
         bg_task = asyncio.create_task(self._execute(task, cancel_token))
         self._running[task.attempt_id] = RunningExecution(
             attempt_id=task.attempt_id,
@@ -136,8 +139,6 @@ class TaskRuntime:
         return handle
 
     async def _execute(self, task: RuntimeTask, cancel_token: Any) -> None:
-        self._cancel_tokens[task.task_id] = cancel_token
-
         await self._emit(
             RuntimeEventType.TASK_STARTED,
             task_id=task.task_id,
@@ -222,7 +223,7 @@ class TaskRuntime:
                 payload={"error": str(exc)},
             )
         finally:
-            self._cancel_tokens.pop(task.task_id, None)
+            self._cancel_tokens.pop(task.attempt_id, None)
             self._active_tasks -= 1
             self._running.pop(task.attempt_id, None)
 
@@ -251,7 +252,8 @@ class TaskRuntime:
         attempt_id: str,
         reason: str | None = None,
     ) -> None:
-        token = self._cancel_tokens.get(task_id)
+        # PR-17: token 按 attempt_id 索引，从 _running 取真实 cancel_token。
+        token = self._cancel_tokens.get(attempt_id)
         if token is not None:
             token.cancel(reason)
         running = self._running.get(attempt_id)

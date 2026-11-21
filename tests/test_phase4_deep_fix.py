@@ -307,6 +307,6 @@ class TestPersistentRuntimeCancelRunning:
 
         await rt.stop(timeout=5.0, cancel_running=False)
 
-        f = rt._task_futures.get(task.task_id)
+        f = rt._attempt_futures.get(task.attempt_id)
         assert f is not None
         assert f.done(), "cancel_running=False 应等待任务完成"

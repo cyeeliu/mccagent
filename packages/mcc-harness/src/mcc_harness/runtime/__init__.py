@@ -32,6 +32,8 @@ from .coordinator import (
     ShutdownReport,
 )
 from .dispatcher import DispatchError, TaskDispatcher
+from .execution_record import ExecutionState, RunningExecution
+from .execution_registry import CancellationOutcome, ExecutionRegistry
 from .factory import RuntimeFactory
 from .interactive import InteractiveRuntimeV2
 from .persistent import PersistentRuntimeV2
@@ -52,10 +54,13 @@ __all__ = [
     "AgentStateMachine",
     "BoundedTaskQueue",
     "CallbackGuard",
+    "CancellationOutcome",
     "CoordinatorClosedError",
     "CoordinatorState",
     "CoreRuntimeResult",
     "DispatchError",
+    "ExecutionRegistry",
+    "ExecutionState",
     "GuardRejectedError",
     "IllegalTransitionError",
     "InteractiveRuntimeV2",
@@ -71,6 +76,7 @@ __all__ = [
     "RuntimeSnapshot",
     "RuntimeStatus",
     "RuntimeStopTimeoutError",
+    "RunningExecution",
     "ShutdownReport",
     "StateTransition",
     "TaskDispatcher",

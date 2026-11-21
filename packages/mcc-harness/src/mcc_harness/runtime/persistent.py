@@ -129,7 +129,7 @@ class PersistentRuntimeV2:
         self._event_seq = 0
         self._event_listeners: list[asyncio.Queue] = []
         self._pending_sends: set[asyncio.Task] = set()
-        self._task_futures: dict[str, asyncio.Future] = {}
+        self._attempt_futures: dict[str, asyncio.Future] = {}
         self._executions: dict[str, Any] = {}
 
         self._teammate: Any = None
@@ -228,7 +228,7 @@ class PersistentRuntimeV2:
         self._executions[task.attempt_id] = cancel_token
         self._worker_pool._cancellations[task.attempt_id] = cancel_token
         future = await self._queue.put(task)
-        self._task_futures[task.task_id] = future
+        self._attempt_futures[task.attempt_id] = future
         return handle
 
     async def _on_worker_event(
@@ -264,7 +264,7 @@ class PersistentRuntimeV2:
         cancel_token = self._executions.get(attempt_id)
         if cancel_token is not None:
             cancel_token.cancel(reason)
-        future = self._task_futures.get(task_id)
+        future = self._attempt_futures.get(attempt_id)
         if future is not None and not future.done():
             # 等待真实执行终止（协作取消），超时后强制取消 future
             with contextlib.suppress(TimeoutError):
@@ -448,7 +448,7 @@ class PersistentRuntimeV2:
         self._executions[rt_task.attempt_id] = cancel_token
         self._worker_pool._cancellations[rt_task.attempt_id] = cancel_token
         future = await self._queue.put(rt_task)
-        self._task_futures[tid] = future
+        self._attempt_futures[rt_task.attempt_id] = future
         return tid
 
     async def wait_task(
@@ -458,7 +458,7 @@ class PersistentRuntimeV2:
         timeout: float | None = None,
     ) -> RuntimeResult:
         """兼容 V1 接口：等待任务完成并返回 RuntimeResult。"""
-        future = self._task_futures.get(task_id)
+        future = self._attempt_futures.get(f"{task_id}:0")
         if future is None:
             return _terminal_result(
                 self._runtime_id,

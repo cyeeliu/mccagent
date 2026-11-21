@@ -2191,7 +2191,7 @@ class TestPersistentRuntimeV2SubmitWaitTask:
 
         pr = PersistentRuntimeV2.from_executor(StubExecutor())
         future: asyncio.Future = asyncio.get_running_loop().create_future()
-        pr._task_futures["t-slow"] = future
+        pr._attempt_futures["t-slow:0"] = future
         with pytest.raises(WaitTimeoutError):
             await pr.wait_task("t-slow", timeout=0.05)
 
