@@ -26,6 +26,7 @@ from mcc_core.runtime import (
     RuntimeHealth,
     RuntimeStatus,
     TaskHandle,
+    TaskStatus,
 )
 from mcc_core.runtime.errors import (
     RuntimeNotReadyError,
@@ -34,6 +35,14 @@ from mcc_core.runtime.errors import (
 from mcc_core.runtime.handle import TaskHandle as TaskHandleType
 from mcc_core.runtime.result import RuntimeResult
 from mcc_core.runtime.task import RuntimeTask
+
+from mcc_harness.runtime.execution_record import (
+    RunningExecution as _RegistryExecution,
+)
+from mcc_harness.runtime.execution_registry import (
+    CancellationOutcome,
+    ExecutionRegistry,
+)
 
 
 @dataclass
@@ -78,6 +87,8 @@ class TaskRuntime:
         self._results: dict[str, RuntimeResult] = {}
         self._running: dict[str, RunningExecution] = {}
         self._lock = asyncio.Lock()
+        self._registry = ExecutionRegistry()
+        self._terminal_emitted: set[str] = set()
 
     @property
     def runtime_id(self) -> str:
@@ -136,6 +147,17 @@ class TaskRuntime:
             task=bg_task,
             cancel_token=cancel_token,
         )
+        # PR-19: 登记到 ExecutionRegistry，cancel_task 通过 registry 取消真实 Task。
+        self._registry.register(
+            _RegistryExecution(
+                task_id=task.task_id,
+                attempt_id=task.attempt_id,
+                worker_task=bg_task,
+                future=bg_task,
+                cancellation=cancel_token,
+                started_at=datetime.now(UTC),
+            ),
+        )
         return handle
 
     async def _execute(self, task: RuntimeTask, cancel_token: Any) -> None:
@@ -177,6 +199,7 @@ class TaskRuntime:
                 attempt_id=task.attempt_id,
                 payload=payload,
             )
+            self._terminal_emitted.add(task.attempt_id)
         except TimeoutError:
             cancel_token.cancel("execution timeout")
             if self._task_store is not None:
@@ -194,7 +217,20 @@ class TaskRuntime:
                 attempt_id=task.attempt_id,
                 payload={"timeout_seconds": task.timeout_seconds},
             )
+            self._terminal_emitted.add(task.attempt_id)
         except asyncio.CancelledError:
+            # PR-19: 强制取消时构造 CANCELLED 结果存储，cancel_task 负责发 TASK_CANCELLED。
+            cancelled_result = RuntimeResult(
+                task_id=task.task_id,
+                attempt_id=task.attempt_id,
+                runtime_id=self._runtime_id,
+                agent_id=task.agent_id,
+                status=TaskStatus.CANCELLED,
+                summary="cancelled",
+                started_at=datetime.now(UTC),
+                finished_at=datetime.now(UTC),
+            )
+            self._results[task.task_id] = cancelled_result
             if self._task_store is not None:
                 with contextlib.suppress(Exception):
                     from mcc_core.runtime.task_record import AttemptStatus
@@ -204,11 +240,7 @@ class TaskRuntime:
                         error="cancelled",
                         status=AttemptStatus.CANCELLED,
                     )
-            await self._emit(
-                RuntimeEventType.TASK_CANCELLED,
-                task_id=task.task_id,
-                attempt_id=task.attempt_id,
-            )
+            self._terminal_emitted.add(task.attempt_id)
         except Exception as exc:
             if self._task_store is not None:
                 with contextlib.suppress(Exception):
@@ -222,10 +254,12 @@ class TaskRuntime:
                 attempt_id=task.attempt_id,
                 payload={"error": str(exc)},
             )
+            self._terminal_emitted.add(task.attempt_id)
         finally:
             self._cancel_tokens.pop(task.attempt_id, None)
             self._active_tasks -= 1
             self._running.pop(task.attempt_id, None)
+            self._registry.remove(task.attempt_id)
 
     async def _write_result_to_store(self, task: RuntimeTask, result: RuntimeResult) -> None:
         """将 RuntimeResult 写入 TaskStore（P0-03）。"""
@@ -251,23 +285,31 @@ class TaskRuntime:
         task_id: str,
         attempt_id: str,
         reason: str | None = None,
-    ) -> None:
-        # PR-17: token 按 attempt_id 索引，从 _running 取真实 cancel_token。
-        token = self._cancel_tokens.get(attempt_id)
-        if token is not None:
-            token.cancel(reason)
-        running = self._running.get(attempt_id)
-        if running is not None and not running.task.done():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.shield(running.task), timeout=2.0
-                )
-        await self._emit(
-            RuntimeEventType.TASK_CANCELLED,
-            task_id=task_id,
-            attempt_id=attempt_id,
-            payload={"reason": reason} if reason else {},
+        *,
+        grace_seconds: float = 2.0,
+    ) -> CancellationOutcome:
+        """取消指定 attempt 的执行。
+
+        通过 ExecutionRegistry 取消真实 worker_task，返回 CancellationOutcome。
+        仅当执行已终止且尚未发过终态事件时，发 TASK_CANCELLED。
+        """
+        outcome = await self._registry.cancel_attempt(
+            attempt_id,
+            reason=reason,
+            grace_seconds=grace_seconds,
         )
+        if (
+            outcome in (CancellationOutcome.TERMINATED, CancellationOutcome.ALREADY_TERMINAL)
+            and attempt_id not in self._terminal_emitted
+        ):
+            await self._emit(
+                RuntimeEventType.TASK_CANCELLED,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                payload={"reason": reason} if reason else {},
+            )
+            self._terminal_emitted.add(attempt_id)
+        return outcome
 
     async def pause(self) -> None:
         raise UnsupportedOperationError("pause", self._runtime_id)
