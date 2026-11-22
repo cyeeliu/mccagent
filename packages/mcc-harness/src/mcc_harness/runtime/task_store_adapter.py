@@ -314,6 +314,26 @@ class TaskStoreAdapter:
             record.run_id = self._task_run_ids[record.task_id]
         return record
 
+    async def set_task_dependencies(
+        self,
+        task_id: str,
+        blocked_by: set[str],
+    ) -> TaskRecord:
+        def _sync() -> TaskRecord:
+            task = self._store.load(task_id)
+            if task is None:
+                from mcc_core.runtime.errors import TaskNotFoundError
+
+                raise TaskNotFoundError(task_id)
+            task.blockedBy = list(blocked_by)
+            self._store.save(task)
+            return _task_to_record(task)
+
+        record = await asyncio.to_thread(_sync)
+        if record.task_id in self._task_run_ids:
+            record.run_id = self._task_run_ids[record.task_id]
+        return record
+
     async def list_tasks(
         self,
         *,

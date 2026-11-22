@@ -393,6 +393,40 @@ class SqliteTaskStore:
 
         return await asyncio.to_thread(_sync)
 
+    async def set_task_dependencies(
+        self,
+        task_id: TaskId,
+        blocked_by: set[TaskId],
+    ) -> TaskRecord:
+        def _sync() -> TaskRecord:
+            conn = self._conn_or_raise()
+            with self._lock:
+                row = conn.execute(
+                    "SELECT * FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    raise TaskNotFoundError(task_id)
+                new_version = row["version"] + 1
+                conn.execute(
+                    """UPDATE tasks
+                       SET blocked_by_json = ?, updated_at = ?, version = ?
+                       WHERE task_id = ?""",
+                    (
+                        _json_dumps(list(blocked_by)),
+                        _dt_to_str(_now()),
+                        new_version,
+                        task_id,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                return _row_to_task(row)
+
+        return await asyncio.to_thread(_sync)
+
     async def list_tasks(
         self,
         *,

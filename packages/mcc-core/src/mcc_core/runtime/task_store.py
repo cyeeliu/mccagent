@@ -73,6 +73,12 @@ class TaskStoreProtocol(Protocol):
 
     async def get_task(self, task_id: TaskId) -> TaskRecord | None: ...
 
+    async def set_task_dependencies(
+        self,
+        task_id: TaskId,
+        blocked_by: set[TaskId],
+    ) -> TaskRecord: ...
+
     async def list_tasks(
         self,
         *,
@@ -216,6 +222,19 @@ class InMemoryTaskStore:
 
     async def get_task(self, task_id: TaskId) -> TaskRecord | None:
         return self._tasks.get(task_id)
+
+    async def set_task_dependencies(
+        self,
+        task_id: TaskId,
+        blocked_by: set[TaskId],
+    ) -> TaskRecord:
+        async with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFoundError(task_id)
+            task.blocked_by = set(blocked_by)
+            task.touch()
+            return task
 
     async def list_tasks(
         self,

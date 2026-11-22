@@ -638,7 +638,7 @@ class TeamOrchestrator:
 
         run.status = TeamRunStatus.RUNNING
 
-        task_ids = await self._create_tasks(specs)
+        task_ids = await self._create_tasks(run, specs)
         run.task_ids = set(task_ids)
 
         schedulable_tasks = [
@@ -659,21 +659,44 @@ class TeamOrchestrator:
 
         return run
 
-    async def _create_tasks(self, specs: list[TaskSpec]) -> list[str]:
+    async def _create_tasks(
+        self, run: TeamRun, specs: list[TaskSpec]
+    ) -> list[str]:
         """在 TaskStore 中创建任务，返回 task_id 列表。
+
+        写入 run_id 到 TaskRecord，并将 TaskSpec.blocked_by 中的 subject
+        映射为 TaskId 持久化到 TaskRecord.blocked_by。
 
         无 TaskStore 时生成唯一占位 ID。
         """
         if self._task_store is None:
             return [f"task_{i:04d}" for i in range(len(specs))]
+
+        # 第一阶段：创建所有任务，写入 run_id
         task_ids: list[str] = []
+        subject_to_task_id: dict[str, str] = {}
         for spec in specs:
             task = await self._task_store.create_task(
                 subject=spec.subject,
                 description=spec.description,
                 priority=spec.priority,
+                run_id=run.run_id,
             )
             task_ids.append(task.task_id)
+            subject_to_task_id[spec.subject] = task.task_id
+
+        # 第二阶段：将 blocked_by 中的 subject 映射为 task_id 并持久化
+        for spec, tid in zip(specs, task_ids, strict=True):
+            if not spec.blocked_by:
+                continue
+            dep_task_ids = {
+                subject_to_task_id[dep_subject]
+                for dep_subject in spec.blocked_by
+                if dep_subject in subject_to_task_id
+            }
+            if dep_task_ids:
+                await self._task_store.set_task_dependencies(tid, dep_task_ids)
+
         return task_ids
 
     async def pause(self, run_id: str) -> TeamRun:
