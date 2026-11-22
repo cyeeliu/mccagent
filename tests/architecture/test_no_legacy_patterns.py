@@ -54,7 +54,7 @@ _AGENTLOOP_CTOR_WHITELIST: dict[str, set[int]] = {
 _RUN_STREAMING_WHITELIST: dict[str, set[int]] = {
     "mcc-harness/src/mcc_harness/agent.py": {706},  # AgentLoop 自身
     "mcc-harness/src/mcc_harness/execution/agent_loop_executor.py": {75},
-    "mcc-harness/src/mcc_harness/runtime/interactive.py": {480},
+    "mcc-harness/src/mcc_harness/runtime/interactive.py": {467},
     "mcc-harness/src/mcc_harness/subagent.py": {599},
     "mcc-eval/src/mcc_eval/adapters.py": {301},
 }

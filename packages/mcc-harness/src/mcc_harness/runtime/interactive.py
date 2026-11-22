@@ -252,23 +252,10 @@ class InteractiveRuntimeV2:
             self._running.pop(task.attempt_id, None)
 
     async def _write_result_to_store(self, task: Any, result: Any) -> None:
-        """将 RuntimeResult 写入 TaskStore（P0-03）。"""
-        if result.is_success:
-            cost = float(result.cost_usd) if result.cost_usd is not None else None
-            output = dict(result.output) if result.output else None
-            await self._task_store.complete_attempt(
-                task.attempt_id,
-                summary=result.summary or None,
-                output=output,
-                usage=result.usage,
-                cost_usd=cost,
-            )
-        else:
-            error_msg = str(result.error) if result.error else (result.summary or "failed")
-            await self._task_store.fail_attempt(
-                task.attempt_id,
-                error=error_msg,
-            )
+        """将 RuntimeResult 写入 TaskStore（P0-03, PR-21）。"""
+        from mcc_core.runtime.persist import persist_runtime_result
+
+        await persist_runtime_result(self._task_store, result)
 
     async def cancel_task(
         self,
