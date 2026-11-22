@@ -16,6 +16,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,24 @@ from mcc_core.runtime.task_record import (
 )
 
 _SCHEMA_VERSION = 1
+
+
+@contextmanager
+def _txn(conn: sqlite3.Connection) -> None:
+    """显式事务上下文管理器，确保多语句原子性。
+
+    使用 BEGIN IMMEDIATE 获取写锁，防止其他连接同时写入。
+    异常时自动 ROLLBACK，正常时 COMMIT。
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        with suppress(sqlite3.Error):
+            conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute("COMMIT")
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -385,7 +404,7 @@ class SqliteTaskStore:
     ) -> TaskRecord:
         def _sync() -> TaskRecord:
             conn = self._conn_or_raise()
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE task_id = ?",
                     (task_id,),
@@ -400,7 +419,7 @@ class SqliteTaskStore:
                     )
                 now = _now()
                 new_version = record.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE tasks
                        SET status = ?, agent_id = ?, updated_at = ?, version = ?
                        WHERE task_id = ? AND version = ?""",
@@ -413,6 +432,8 @@ class SqliteTaskStore:
                         record.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(task_id, record.version, record.version)
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE task_id = ?",
                     (task_id,),
@@ -432,7 +453,7 @@ class SqliteTaskStore:
 
         def _sync() -> TaskRecord:
             conn = self._conn_or_raise()
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE task_id = ?",
                     (task_id,),
@@ -448,10 +469,10 @@ class SqliteTaskStore:
                 now = _now()
                 lease = now + timedelta(seconds=lease_seconds)
                 new_version = record.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE tasks
                        SET status = ?, agent_id = ?, lease_expires_at = ?,
-                           updated_at = ?, version = ?
+                          updated_at = ?, version = ?
                        WHERE task_id = ? AND version = ?""",
                     (
                         TaskStatus.DISPATCHED.value,
@@ -463,6 +484,8 @@ class SqliteTaskStore:
                         record.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(task_id, record.version, record.version)
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE task_id = ?",
                     (task_id,),
@@ -482,7 +505,7 @@ class SqliteTaskStore:
 
         def _sync() -> TaskRecord:
             conn = self._conn_or_raise()
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE task_id = ?",
                     (task_id,),
@@ -493,7 +516,7 @@ class SqliteTaskStore:
                 now = _now()
                 lease = now + timedelta(seconds=lease_seconds)
                 new_version = record.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE tasks
                        SET lease_expires_at = ?, updated_at = ?, version = ?
                        WHERE task_id = ? AND version = ?""",
@@ -505,6 +528,8 @@ class SqliteTaskStore:
                         record.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(task_id, record.version, record.version)
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE task_id = ?",
                     (task_id,),
@@ -518,7 +543,7 @@ class SqliteTaskStore:
             conn = self._conn_or_raise()
             now = _now()
             now_str = _dt_to_str(now)
-            with self._lock:
+            with self._lock, _txn(conn):
                 rows = conn.execute(
                     """SELECT * FROM tasks
                        WHERE lease_expires_at IS NOT NULL
@@ -530,7 +555,7 @@ class SqliteTaskStore:
                 for row in rows:
                     record = _row_to_task(row)
                     new_version = record.version + 1
-                    conn.execute(
+                    cursor = conn.execute(
                         """UPDATE tasks
                            SET status = 'pending', agent_id = NULL,
                                lease_expires_at = NULL, updated_at = ?, version = ?
@@ -542,6 +567,10 @@ class SqliteTaskStore:
                             record.version,
                         ),
                     )
+                    if cursor.rowcount != 1:
+                        raise CASConflictError(
+                            record.task_id, record.version, record.version,
+                        )
                     expired.append(record.task_id)
                 return expired
 
@@ -562,7 +591,7 @@ class SqliteTaskStore:
         def _sync() -> TaskAttempt:
             conn = self._conn_or_raise()
             key = idempotency_key or ""
-            with self._lock:
+            with self._lock, _txn(conn):
                 if key:
                     row = conn.execute(
                         "SELECT * FROM attempts WHERE idempotency_key = ?",
@@ -631,7 +660,7 @@ class SqliteTaskStore:
     async def start_attempt(self, attempt_id: str) -> TaskAttempt:
         def _sync() -> TaskAttempt:
             conn = self._conn_or_raise()
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM attempts WHERE attempt_id = ?",
                     (attempt_id,),
@@ -645,7 +674,7 @@ class SqliteTaskStore:
                         AttemptStatus.RUNNING.value,
                     )
                 new_version = attempt.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE attempts
                        SET status = ?, version = ?
                        WHERE attempt_id = ? AND version = ?""",
@@ -656,6 +685,10 @@ class SqliteTaskStore:
                         attempt.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(
+                        attempt_id, attempt.version, attempt.version,
+                    )
                 row = conn.execute(
                     "SELECT * FROM attempts WHERE attempt_id = ?",
                     (attempt_id,),
@@ -688,7 +721,7 @@ class SqliteTaskStore:
     ) -> TaskAttempt:
         def _sync() -> TaskAttempt:
             conn = self._conn_or_raise()
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM attempts WHERE attempt_id = ?",
                     (attempt_id,),
@@ -705,11 +738,11 @@ class SqliteTaskStore:
                     )
                 now = _now()
                 new_version = attempt.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE attempts
                        SET status = ?, summary = ?, output_json = ?,
-                           usage_json = ?, cost_usd = ?, artifacts_json = ?,
-                           finished_at = ?, version = ?
+                          usage_json = ?, cost_usd = ?, artifacts_json = ?,
+                          finished_at = ?, version = ?
                        WHERE attempt_id = ? AND version = ?""",
                     (
                         AttemptStatus.SUCCEEDED.value,
@@ -724,6 +757,10 @@ class SqliteTaskStore:
                         attempt.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(
+                        attempt_id, attempt.version, attempt.version,
+                    )
                 # 同步更新 TaskRecord 终态
                 self._mark_task_terminal(conn, attempt.task_id, "succeeded")
                 row = conn.execute(
@@ -752,7 +789,7 @@ class SqliteTaskStore:
                     AttemptStatus.RUNNING.value,
                     status.value,
                 )
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM attempts WHERE attempt_id = ?",
                     (attempt_id,),
@@ -769,7 +806,7 @@ class SqliteTaskStore:
                     )
                 now = _now()
                 new_version = attempt.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE attempts
                        SET status = ?, error = ?, finished_at = ?, version = ?
                        WHERE attempt_id = ? AND version = ?""",
@@ -782,6 +819,10 @@ class SqliteTaskStore:
                         attempt.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(
+                        attempt_id, attempt.version, attempt.version,
+                    )
                 # 同步更新 TaskRecord 终态
                 self._mark_task_terminal(conn, attempt.task_id, "failed", error)
                 row = conn.execute(
@@ -836,7 +877,7 @@ class SqliteTaskStore:
                 assigned_at=now,
                 lease_expires_at=lease,
             )
-            with self._lock:
+            with self._lock, _txn(conn):
                 conn.execute(
                     """INSERT INTO assignments
                        (assignment_id, task_id, attempt_id, agent_id, runtime_id,
@@ -911,7 +952,7 @@ class SqliteTaskStore:
         def _sync() -> TaskAssignment:
             conn = self._conn_or_raise()
             now = _now()
-            with self._lock:
+            with self._lock, _txn(conn):
                 row = conn.execute(
                     "SELECT * FROM assignments WHERE assignment_id = ?",
                     (assignment_id,),
@@ -920,7 +961,7 @@ class SqliteTaskStore:
                     raise AttemptNotFoundError(assignment_id)
                 assignment = _row_to_assignment(row)
                 new_version = assignment.version + 1
-                conn.execute(
+                cursor = conn.execute(
                     """UPDATE assignments
                        SET status = ?, completed_at = ?, version = ?
                        WHERE assignment_id = ? AND version = ?""",
@@ -932,6 +973,10 @@ class SqliteTaskStore:
                         assignment.version,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise CASConflictError(
+                        assignment_id, assignment.version, assignment.version,
+                    )
                 row = conn.execute(
                     "SELECT * FROM assignments WHERE assignment_id = ?",
                     (assignment_id,),
@@ -972,7 +1017,7 @@ class SqliteTaskStore:
             return  # 已是目标状态
         now = _now()
         new_version = record.version + 1
-        conn.execute(
+        cursor = conn.execute(
             """UPDATE tasks
                SET status = ?, error = ?, updated_at = ?, version = ?
                WHERE task_id = ? AND version = ?""",
@@ -985,6 +1030,8 @@ class SqliteTaskStore:
                 record.version,
             ),
         )
+        if cursor.rowcount != 1:
+            raise CASConflictError(task_id, record.version, record.version)
 
 
 __all__ = ["SqliteTaskStore"]
