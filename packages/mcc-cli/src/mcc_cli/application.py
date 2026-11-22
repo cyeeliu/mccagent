@@ -65,6 +65,7 @@ class AgentApplication:
         event_source: Any | None = None,
         team_manager: Any | None = None,
         orchestrator: Any | None = None,
+        task_store: Any | None = None,
     ) -> None:
         if coordinator is None:
             from mcc_harness import RuntimeCoordinator
@@ -75,6 +76,7 @@ class AgentApplication:
         self._event_source = event_source
         self._team_manager = team_manager
         self._orchestrator = orchestrator
+        self._task_store = task_store
         self._state: ApplicationState = ApplicationState.RUNNING
         self._shutdown: bool = False
         self._shutdown_task: asyncio.Task[ApplicationShutdownReport] | None = None
@@ -293,6 +295,22 @@ class AgentApplication:
                 "shutdown step 7: coordinator.clear_terminal failed",
                 exc_info=True,
             )
+
+        # Step 7b: 关闭 TaskStore（SqliteTaskStore）
+        if self._task_store is not None:
+            try:
+                close = getattr(self._task_store, "close", None)
+                if close is not None:
+                    result = close()
+                    if hasattr(result, "__await__"):
+                        await result
+                report.completed_steps.append("step7b_task_store")
+            except Exception as exc:
+                report.failed_steps["step7b_task_store"] = str(exc)
+                logger.warning(
+                    "shutdown step 7b: task_store.close failed",
+                    exc_info=True,
+                )
 
         # Step 8: 汇总报告
         report.elapsed_seconds = time.monotonic() - start

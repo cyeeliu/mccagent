@@ -359,7 +359,7 @@ def _wire_team(
 ):
     """多 Agent 团队：长驻 teammate 协作。"""
     if not config.team.enabled:
-        return None, None
+        return None, None, None
 
     from mcc_harness import (
         AgentRegistry,
@@ -376,17 +376,15 @@ def _wire_team(
     agent_registry = AgentRegistry()
     agent_factory = DefaultAgentFactory()
 
-    from mcc_core.runtime import InMemoryTaskStore
-    from mcc_harness.runtime import TaskDispatcher, TaskStoreAdapter
+    from mcc_core.runtime import SqliteTaskStore
+    from mcc_harness.runtime import TaskDispatcher
 
-    async_task_store: Any = None
-    if task_store is not None:
-        async_task_store = TaskStoreAdapter(
-            task_store,
-            persist_dir=work_dir / ".runtime" / "attempts",
-        )
-    else:
-        async_task_store = InMemoryTaskStore()
+    # 生产路径：SqliteTaskStore 作为唯一 async_task_store
+    sqlite_store = SqliteTaskStore(
+        work_dir / ".mcc" / "runtime" / "tasks.sqlite3",
+    )
+    sqlite_store.init_sync()
+    async_task_store = sqlite_store
     if coordinator is None:
         from mcc_harness import RuntimeCoordinator
 
@@ -420,7 +418,7 @@ def _wire_team(
         agent_factory=agent_factory,
     )
     register_team_tools(registry, team_manager)
-    return team_manager, orchestrator
+    return team_manager, orchestrator, sqlite_store
 
 
 _REVIEW_FINDINGS_SCHEMA = {
@@ -743,7 +741,7 @@ def build_source(
         summarize_model=summarize_model,
     )
 
-    team_manager, orchestrator = _wire_team(
+    team_manager, orchestrator, sqlite_store = _wire_team(
         config,
         work_dir,
         llm,
@@ -773,6 +771,7 @@ def build_source(
         mcp_manager=mcp_manager,
         team_manager=team_manager,
         orchestrator=orchestrator,
+        task_store=sqlite_store,
     )
 
     return AgentEventSource(

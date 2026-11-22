@@ -79,6 +79,7 @@ from mcc_core.runtime.task_record import (
     TaskRecord,
 )
 from mcc_core.runtime.task_store import InMemoryTaskStore, TaskStoreProtocol
+from mcc_core.runtime.task_store_sqlite import SqliteTaskStore
 
 __all__ = [
     "AgentDefinition",
@@ -128,6 +129,7 @@ __all__ = [
     "TaskRecord",
     "TaskStatus",
     "TASK_TERMINAL_STATUSES",
+    "SqliteTaskStore",
     "TaskStoreProtocol",
     "TaskTimeoutError",
     "TaskValidationError",

@@ -247,66 +247,73 @@ class SqliteTaskStore:
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
 
+    def init_sync(self) -> None:
+        """同步初始化数据库连接和 schema。
+
+        供同步 Composition Root 调用。异步上下文应使用 init()。
+        """
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            conn = sqlite3.connect(
+                str(self._db_path),
+                check_same_thread=False,
+                isolation_level=None,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            # integrity check — fail closed
+            result = conn.execute("PRAGMA integrity_check").fetchone()
+            if result[0] != "ok":
+                conn.close()
+                raise RuntimeError(
+                    f"SQLite integrity check failed: {result[0]}",
+                )
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError(
+                f"SQLite database error during init: {exc}",
+            ) from exc
+        # 先创建 schema_meta 表，再读取已有版本
+        conn.executescript(_SCHEMA_META_SQL)
+        version_row = conn.execute(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+        ).fetchone()
+        if version_row is not None:
+            db_version = int(version_row[0])
+            if db_version > _SCHEMA_VERSION:
+                conn.close()
+                raise RuntimeError(
+                    f"Database schema version {db_version} is higher than "
+                    f"application version {_SCHEMA_VERSION}; "
+                    f"fail closed to prevent downgrade corruption.",
+                )
+        # 创建/更新表 schema
+        conn.executescript(_SCHEMA_TABLES_SQL)
+        # 写入 schema version（幂等）
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+            ("schema_version", str(_SCHEMA_VERSION)),
+        )
+        self._conn = conn
+
     async def init(self) -> None:
         """初始化数据库连接和 schema。
 
         损坏文件或 integrity check 失败时抛异常（fail closed）。
         """
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        def _init_sync() -> None:
-            try:
-                conn = sqlite3.connect(
-                    str(self._db_path),
-                    check_same_thread=False,
-                    isolation_level=None,
-                )
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA foreign_keys=ON")
-                # integrity check — fail closed
-                result = conn.execute("PRAGMA integrity_check").fetchone()
-                if result[0] != "ok":
-                    conn.close()
-                    raise RuntimeError(
-                        f"SQLite integrity check failed: {result[0]}",
-                    )
-            except sqlite3.DatabaseError as exc:
-                raise RuntimeError(
-                    f"SQLite database error during init: {exc}",
-                ) from exc
-            # 先创建 schema_meta 表，再读取已有版本
-            conn.executescript(_SCHEMA_META_SQL)
-            version_row = conn.execute(
-                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
-            ).fetchone()
-            if version_row is not None:
-                db_version = int(version_row[0])
-                if db_version > _SCHEMA_VERSION:
-                    conn.close()
-                    raise RuntimeError(
-                        f"Database schema version {db_version} is higher than "
-                        f"application version {_SCHEMA_VERSION}; "
-                        f"fail closed to prevent downgrade corruption.",
-                    )
-            # 创建/更新表 schema
-            conn.executescript(_SCHEMA_TABLES_SQL)
-            # 写入 schema version（幂等）
-            conn.execute(
-                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
-                ("schema_version", str(_SCHEMA_VERSION)),
-            )
-            self._conn = conn
-
-        await asyncio.to_thread(_init_sync)
+        await asyncio.to_thread(self.init_sync)
 
     async def close(self) -> None:
-        def _close_sync() -> None:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
+        await asyncio.to_thread(self.close_sync)
 
-        await asyncio.to_thread(_close_sync)
+    def close_sync(self) -> None:
+        """同步关闭数据库连接。
+
+        供同步 Composition Root 或 shutdown 调用。
+        """
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     def _conn_or_raise(self) -> sqlite3.Connection:
         if self._conn is None:
