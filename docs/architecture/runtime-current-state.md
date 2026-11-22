@@ -1,9 +1,10 @@
 # Runtime 架构当前状态
 
-> 最新 commit: `e565ab6` (2026-11-20)
+> 最新 commit: `1b57839` (2026-11-22)
 > 迁移完成日期: 2026-11-18
 > P2 收尾日期: 2026-11-20
 > Phase 7-8 深度修复: 2026-11-20（P1-11 状态副本消除 + P1-04/05/06 旧引擎拆除 + P1-12~15 生命周期 + P2-01~06 质量收尾）
+> Phase 9-22 对抗性加固: 2026-11-22（PR-20~30 Dispatcher 取消语义统一 + SQLite 事务/CAS/Schema + 生产 Wiring + 单一 Store 路径 + DAG 持久化 + Definition-driven Factory + 死代码清理 + 对抗性并发测试）
 
 ## 1. 执行体系总览
 
@@ -196,6 +197,43 @@ Runtime 生命周期唯一管理中心：
 | RuntimeEvent 关联字段 | 已完成 | Phase 8 | correlation_id/causation_id/result_ref/schema_version/trace_id/parent_event_id（P2-04） |
 | 架构 AST 规则 | 已完成 | Phase 8 | 禁止 submit_task/wait_task/hasattr 能力探测/AgentLoop 构造/反向依赖（P2-05） |
 | 文档校准 | 已完成 | Phase 8 | 本文档与实际代码一致（P2-06） |
+| Dispatcher 取消语义统一 | 已完成 | Phase 9 (PR-20) | CancellationOutcome 五值枚举 + retry_safe 语义 |
+| RuntimeResult → AttemptStatus 映射 | 已完成 | Phase 10 (PR-21) | 统一结果映射，消除双重状态 |
+| SQLite 显式事务 + CAS rowcount | 已完成 | Phase 11 (PR-22) | BEGIN IMMEDIATE + rowcount=0 抛 CASConflictError |
+| SQLite 状态机对齐 | 已完成 | Phase 12 (PR-23) | SqliteTaskStore 与 InMemoryTaskStore Contract 一致 |
+| SQLite Schema 外键与版本 | 已完成 | Phase 13 (PR-24) | 外键约束 + schema_version 迁移守卫 |
+| SQLite 生产 Wiring | 已完成 | Phase 14 (PR-25) | mcc-cli/wiring.py 使用 SqliteTaskStore 作为生产 TaskStore |
+| 单一 TaskStoreProtocol 路径 | 已完成 | Phase 15 (PR-26) | TeamOrchestrator 仅依赖 TaskStoreProtocol，无 InMemory 分支 |
+| DAG run_id / blocked_by 持久化 | 已完成 | Phase 16 (PR-27) | TeamOrchestrator._create_tasks 持久化 run_id 和 blocked_by |
+| Definition-driven AgentFactory | 已完成 | Phase 17 (PR-28) | AgentFactory 从 AgentDefinition 装配，无遗留硬编码 |
+| 死代码清理与兼容层拆除 | 已完成 | Phase 18 (PR-29) | 删除 TeammateRuntime.stop/cancel/wait_done + TeammateExecutor Protocol + SubagentExecutor 死方法 |
+| 对抗性并发测试 | 已完成 | Phase 22 (PR-30) | 14 场景确定性测试（非协作取消 / CAS 竞争 / 进程重启 / DAG 恢复 / Task 泄漏） |
 
 Phase 1-8 全部完成。生产 wiring 走正确路径，旧执行引擎已拆除，
 状态副本已消除，生命周期状态机完整，架构 AST 守卫覆盖关键禁止模式。
+
+Phase 9-22 对抗性加固全部完成。Dispatcher 取消语义统一，SQLite 事务/
+CAS/Schema 完整，生产 Wiring 启用 SqliteTaskStore，单一 Store 路径，
+DAG 持久化，Definition-driven Factory，死代码清理，14 场景对抗性并发
+测试通过。
+
+## 13. 三层完成状态
+
+每项改造按三个层次独立追踪，避免将"代码已实现"等同于"生产迁移完成"：
+
+| 改造项 | 代码已实现 | 测试已验证 | 生产 Wiring 已启用 |
+|--------|:----------:|:----------:|:------------------:|
+| CancellationOutcome 五值枚举 | ✅ PR-20 | ✅ test_pr20 | ✅ dispatcher.py |
+| RuntimeResult → AttemptStatus 映射 | ✅ PR-21 | ✅ test_pr21 | ✅ task_store_adapter.py |
+| SQLite 显式事务 + CAS rowcount | ✅ PR-22 | ✅ test_pr22 | ✅ task_store_sqlite.py |
+| SQLite 状态机 Contract 对齐 | ✅ PR-23 | ✅ test_pr23 | ✅ task_store_sqlite.py |
+| SQLite Schema 外键 + 版本守卫 | ✅ PR-24 | ✅ test_pr24 | ✅ task_store_sqlite.py |
+| SQLite 生产 Wiring | ✅ PR-25 | ✅ test_pr25 | ✅ mcc-cli/wiring.py |
+| 单一 TaskStoreProtocol 路径 | ✅ PR-26 | ✅ test_pr26 | ✅ orchestrator.py |
+| DAG run_id / blocked_by 持久化 | ✅ PR-27 | ✅ test_pr27 | ✅ orchestrator.py |
+| Definition-driven AgentFactory | ✅ PR-28 | ✅ test_pr28 | ✅ factory.py |
+| 死代码清理 | ✅ PR-29 | ✅ test_pr29 | ✅ teammate.py / subagent_executor.py |
+| 对抗性并发测试（14 场景） | ✅ PR-30 | ✅ test_pr30 | N/A（测试层） |
+
+> **注**：对抗性并发测试属于测试层验证，不涉及生产 Wiring 切换，故
+> "生产 Wiring 已启用"列标记 N/A。

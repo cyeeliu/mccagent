@@ -242,3 +242,69 @@ base executor 返回 FAILED，验证 dependent 不执行。
 **教训**：`CapabilityScheduler` 的"每 agent 单 task"约束意味着 DAG 测试
 的 task 数不能超过注册 agent 数；事件流订阅必须在 submit 之前完成，
 否则首事件丢失导致永久挂起。
+
+## Runtime 并发与取消语义
+
+### 非协作式 Executor 取消
+
+**现象**：Executor 不检查 CancellationToken，`cancel_task` 无法通过
+协作方式终止执行。
+
+**根因**：协作取消依赖 Executor 主动轮询 `cancellation.is_set()`，
+若 Executor 完全忽略 token，协作路径失效。
+
+**修复**（PR-20）：`cancel_task` 在协作取消失败后通过
+`asyncio.Task.cancel()` 强制终止，返回 `CancellationOutcome.TERMINATED`
+而非伪造 `CANCEL_PENDING`。`CancellationOutcome` 五值枚举明确区分
+`TERMINATED`（已终止，retry_safe=True）、`CANCEL_PENDING`（未终止，
+retry_safe=False）、`ALREADY_TERMINAL`、`UNSUPPORTED`、`FAILED`。
+
+### Executor 吞掉 CancelledError 后继续运行
+
+**现象**：Executor 捕获 `CancelledError` 后不退出，继续执行，
+`cancel_task` 无法确认是否真正终止。
+
+**根因**：`asyncio.Task.cancel()` 只是请求取消，实际终止依赖
+`CancelledError` 正常传播。Executor 吞掉后 task 仍在运行。
+
+**修复**（PR-20）：`cancel_task` 在 grace period 内观测到 Executor
+仍在运行时返回 `CANCEL_PENDING`，调用方据此设置 `retry_safe=False`，
+禁止创建新 Attempt。不伪造 `TERMINATED`，避免在未终止时重试。
+
+### SQLite CAS rowcount=0 静默返回旧数据
+
+**现象**：`transition_task` 的 `from_status` 不匹配时（CAS 冲突），
+UPDATE rowcount=0，但方法静默返回，调用方误以为转换成功。
+
+**根因**：SQLite UPDATE 不匹配 WHERE 条件时 rowcount=0，不抛异常。
+若不检查 rowcount，CAS 操作退化为无操作且无报错。
+
+**修复**（PR-22）：`transition_task` 检查 `cursor.rowcount`，为 0 时
+抛出 `CASConflictError`（或 `InvalidTransitionError`），fail closed。
+所有 SQLite 写操作包裹在 `BEGIN IMMEDIATE` 显式事务中，避免读写交叉。
+
+### TaskStoreAdapter 同步 I/O 阻塞事件循环
+
+**现象**：`TaskStoreAdapter` 直接调用 SQLite 同步 I/O（`store.load`/
+`save`），在 async 上下文中阻塞事件循环，导致并发任务串行化。
+
+**根因**：`SqliteTaskStore` 的 `load`/`save` 是同步方法，
+`TaskStoreAdapter` 在 async 方法中直接 `self._store.load()` 调用，
+阻塞整个事件循环。
+
+**修复**（PR-29）：所有同步 I/O 包装到 `asyncio.to_thread()` 中
+（`await asyncio.to_thread(_bump_attempt)`），让事件循环在 I/O 等待
+期间可调度其他协程。
+
+### except Exception: pass 吞没异常
+
+**现象**：`TaskStoreAdapter` 中多处 `except Exception: pass` 或
+`except Exception: return`，静默吞没所有异常，包括数据库损坏、
+编程错误等不可恢复的故障。
+
+**根因**：宽泛的异常捕获本意是"容错"，但实际掩盖了真实故障，
+导致问题无法暴露和排查。
+
+**修复**（PR-29）：替换为 `logger.warning(..., exc_info=True)`，
+记录异常类型和堆栈，受控异常处理。只有明确预期的异常才静默处理，
+其余全部向上传播。
