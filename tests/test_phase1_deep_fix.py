@@ -38,7 +38,7 @@ from mcc_tools.task import TaskStore
 
 class TestTimeoutErrorTypes:
     def test_task_wait_timeout_is_domain_error(self):
-        err = TaskWaitTimeoutError("task-1", 5.0)
+        err = TaskWaitTimeoutError("task-1", 5.0, retry_safe=True)
         assert isinstance(err, DomainError)
         assert err.code == "task_wait_timeout"
         assert err.retryable is True

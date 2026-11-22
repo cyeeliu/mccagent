@@ -23,7 +23,11 @@ from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from mcc_core.runtime import RuntimeEventType, TaskHandle, TaskStatus, TaskStoreProtocol
-from mcc_core.runtime.errors import TaskTimeoutError, TaskWaitTimeoutError
+from mcc_core.runtime.errors import (
+    TaskCancellationUnconfirmedError,
+    TaskTimeoutError,
+    TaskWaitTimeoutError,
+)
 from mcc_core.runtime.task_record import AttemptStatus
 
 from mcc_harness.budget import AgentBudget, BudgetPolicy
@@ -1034,8 +1038,21 @@ class TeamOrchestrator:
                                 error=result_error,
                                 cost_usd=result_cost,
                             )
-                    except (WaitTimeoutError, TaskTimeoutError, TaskWaitTimeoutError):
-                        if attempt < max_attempts:
+                    except TaskCancellationUnconfirmedError as e:
+                        # PR-20: 取消未确认，旧执行可能仍在运行，不可 retry
+                        with contextlib.suppress(RunStateError):
+                            await self.complete_task(
+                                run_id,
+                                assignment.agent_id,
+                                assignment.task_id,
+                                error=f"cancel unconfirmed: {e}",
+                            )
+                    except (WaitTimeoutError, TaskTimeoutError, TaskWaitTimeoutError) as e:
+                        # PR-20: TaskWaitTimeoutError 只在 retry_safe=True 时才 retry
+                        can_retry = True
+                        if isinstance(e, TaskWaitTimeoutError):
+                            can_retry = e.retry_safe
+                        if attempt < max_attempts and can_retry:
                             if self._async_task_store is not None and assignment.task_id:
                                 with contextlib.suppress(Exception):
                                     await self._async_retry_task(assignment.task_id)

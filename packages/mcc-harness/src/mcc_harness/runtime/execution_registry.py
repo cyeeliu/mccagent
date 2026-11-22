@@ -16,31 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from enum import StrEnum
 from typing import Any
+
+from mcc_core.runtime.errors import CancellationOutcome
 
 from .execution_record import ExecutionState, RunningExecution
 
 logger = logging.getLogger(__name__)
-
-
-class CancellationOutcome(StrEnum):
-    """取消结果：明确区分终止、已终态、待定、不支持和失败。"""
-
-    TERMINATED = "terminated"
-    """真实执行 Task 已终止（协作退出或强制取消成功）。"""
-
-    ALREADY_TERMINAL = "already_terminal"
-    """执行记录不存在或 worker_task 已 done（已是终态）。"""
-
-    CANCEL_PENDING = "cancel_pending"
-    """取消信号已发但真实执行未终止（协程吞掉 CancelledError）。"""
-
-    UNSUPPORTED = "unsupported"
-    """Runtime 不支持取消该执行。"""
-
-    FAILED = "failed"
-    """取消过程中发生意外异常。"""
 
 
 class ExecutionRegistry:

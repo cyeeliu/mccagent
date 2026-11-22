@@ -35,6 +35,7 @@ from mcc_core.runtime.enums import (
 )
 from mcc_core.runtime.errors import (
     AttemptNotFoundError,
+    CancellationOutcome,
     CASConflictError,
     DomainError,
     IdempotencyConflictError,
@@ -43,6 +44,7 @@ from mcc_core.runtime.errors import (
     RuntimeNotFoundError,
     RuntimeNotReadyError,
     RuntimeStopTimeoutError,
+    TaskCancellationUnconfirmedError,
     TaskExecutionTimeoutError,
     TaskNotFoundError,
     TaskTimeoutError,
@@ -89,6 +91,7 @@ __all__ = [
     "AssignmentStatus",
     "ATTEMPT_TERMINAL_STATUSES",
     "CancellationToken",
+    "CancellationOutcome",
     "CASConflictError",
     "DomainError",
     "EventEmitter",
@@ -117,6 +120,7 @@ __all__ = [
     "TASK_CAPABILITIES",
     "TaskAssignment",
     "TaskAttempt",
+    "TaskCancellationUnconfirmedError",
     "TaskContext",
     "TaskExecutionTimeoutError",
     "TaskHandle",

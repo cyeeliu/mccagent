@@ -26,7 +26,11 @@ from mcc_core.runtime import (
     TaskStatus,
     TokenUsage,
 )
-from mcc_core.runtime.errors import TaskTimeoutError, TaskWaitTimeoutError
+from mcc_core.runtime.errors import (
+    CancellationOutcome,
+    TaskTimeoutError,
+    TaskWaitTimeoutError,
+)
 from mcc_core.runtime.result import RuntimeResult
 from mcc_harness import RuntimeCoordinator, TaskDispatcher
 from mcc_harness.agent import AgentRun
@@ -68,6 +72,14 @@ class _QuietRuntime:
             attempt_id=task.attempt_id,
             runtime_id=self._runtime_id,
         )
+
+    async def cancel_task(
+        self,
+        task_id: str,
+        attempt_id: str,
+        reason: str | None = None,
+    ) -> CancellationOutcome:
+        return CancellationOutcome.ALREADY_TERMINAL
 
     def subscribe_events(
         self,

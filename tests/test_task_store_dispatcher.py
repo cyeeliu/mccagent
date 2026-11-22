@@ -32,6 +32,7 @@ from mcc_core.runtime import (
     TaskStatus,
     TaskStoreProtocol,
 )
+from mcc_core.runtime.errors import CancellationOutcome
 from mcc_core.runtime.task import TaskContext
 from mcc_harness import (
     DispatchError,
@@ -452,6 +453,14 @@ class _StubRuntime:
             attempt_id=task.attempt_id,
             runtime_id=self._runtime_id,
         )
+
+    async def cancel_task(
+        self,
+        task_id: str,
+        attempt_id: str,
+        reason: str | None = None,
+    ) -> CancellationOutcome:
+        return CancellationOutcome.ALREADY_TERMINAL
 
     def subscribe_events(self, *, task_id=None, attempt_id=None):
         return self._event_iterator(task_id=task_id, attempt_id=attempt_id)

@@ -15,6 +15,7 @@ from typing import Protocol, runtime_checkable
 from mcc_core.runtime.capabilities import RuntimeCapabilities
 from mcc_core.runtime.definition import AgentDefinition
 from mcc_core.runtime.enums import RuntimeStatus
+from mcc_core.runtime.errors import CancellationOutcome
 from mcc_core.runtime.event import RuntimeEvent
 from mcc_core.runtime.handle import TaskHandle
 from mcc_core.runtime.health import RuntimeHealth
@@ -60,7 +61,7 @@ class AgentRuntime(Protocol):
         task_id: str,
         attempt_id: str,
         reason: str | None = None,
-    ) -> None: ...
+    ) -> CancellationOutcome: ...
 
     async def pause(self) -> None: ...
 

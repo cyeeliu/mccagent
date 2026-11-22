@@ -16,6 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from mcc_core import AgentEvent
+from mcc_core.runtime.errors import CancellationOutcome
 
 from mcc_harness.execution.cancellation import CancellationToken
 
@@ -274,19 +275,45 @@ class InteractiveRuntimeV2:
         task_id: str,
         attempt_id: str,
         reason: str | None = None,
-    ) -> None:
-        # P0-02: 按 attempt_id 精确取消，不影响其他 attempt
+        *,
+        grace_seconds: float = 2.0,
+    ) -> CancellationOutcome:
+        """取消指定 attempt 的执行，返回 CancellationOutcome。
+
+        PR-20: 按 attempt_id 精确取消，只有真实执行终止才发 TASK_CANCELLED 事件。
+        """
         running = self._running.get(attempt_id)
-        if running is not None:
-            running.cancellation.cancel(reason)
-            if not running.task.done():
-                running.task.cancel()
+        if running is None or running.task.done():
+            return CancellationOutcome.ALREADY_TERMINAL
+
+        # P0-02: 按 attempt_id 精确取消，不影响其他 attempt
+        running.cancellation.cancel(reason)
+        if not running.task.done():
+            running.task.cancel()
+
+        # 等待真实执行终止
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(running.task),
+                timeout=grace_seconds,
+            )
+        except TimeoutError:
+            # 协程吞掉 CancelledError 后仍运行
+            return CancellationOutcome.CANCEL_PENDING
+        except asyncio.CancelledError:
+            # task 被 cancel（由本方法触发），属于成功终止
+            pass
+        except Exception:
+            # task 以异常完成，但已终止
+            pass
+
         await self._emit_event(
             "task_cancelled",
             task_id=task_id,
             attempt_id=attempt_id,
             payload={"reason": reason} if reason else {},
         )
+        return CancellationOutcome.TERMINATED
 
     async def pause(self) -> None:
         from mcc_core.runtime.errors import UnsupportedOperationError

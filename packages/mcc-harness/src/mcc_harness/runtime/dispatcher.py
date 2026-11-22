@@ -258,18 +258,38 @@ class TaskDispatcher:
                 return await asyncio.wait_for(_wait(), timeout=timeout)
             return await _wait()
         except TimeoutError:
-            from mcc_core.runtime.errors import TaskWaitTimeoutError
+            from mcc_core.runtime.errors import (
+                CancellationOutcome,
+                TaskCancellationUnconfirmedError,
+                TaskWaitTimeoutError,
+            )
 
-            # 超时后取消真实执行，确保旧 attempt 终止后才允许 retry
-            with contextlib.suppress(Exception):
-                cancel = getattr(runtime, "cancel_task", None)
-                if cancel is not None:
-                    await cancel(
-                        handle.task_id,
-                        handle.attempt_id,
-                        reason="wait timeout",
-                    )
-            raise TaskWaitTimeoutError(handle.task_id, timeout or 0.0) from None
+            # PR-20: 超时后必须得到明确取消结果。
+            # 不允许 getattr 探测能力，不允许 suppress(Exception) 隐藏取消失败。
+            # cancel_task 抛异常时异常直接传播（调用方可见）。
+            outcome = await runtime.cancel_task(
+                handle.task_id,
+                handle.attempt_id,
+                reason="wait timeout",
+            )
+
+            if outcome in (
+                CancellationOutcome.TERMINATED,
+                CancellationOutcome.ALREADY_TERMINAL,
+            ):
+                # 旧执行已确认终止，可安全创建新 Attempt
+                raise TaskWaitTimeoutError(
+                    handle.task_id,
+                    timeout or 0.0,
+                    retry_safe=True,
+                ) from None
+
+            # CANCEL_PENDING / UNSUPPORTED / FAILED：取消未确认，不可 retry
+            raise TaskCancellationUnconfirmedError(
+                handle.task_id,
+                handle.attempt_id,
+                outcome=str(outcome),
+            ) from None
         finally:
             if priming is not None and not priming.done():
                 priming.cancel()

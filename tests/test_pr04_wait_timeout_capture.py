@@ -211,7 +211,7 @@ class WaitTimeoutDispatcher:
         self.wait_count += 1
         if self._first_wait:
             self._first_wait = False
-            raise TaskWaitTimeoutError(handle.task_id, timeout or 0.0)
+            raise TaskWaitTimeoutError(handle.task_id, timeout or 0.0, retry_safe=True)
         return RuntimeEvent(
             event_id=f"evt-{handle.task_id}",
             event_type=RuntimeEventType.TASK_COMPLETED,

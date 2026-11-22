@@ -5,6 +5,27 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+
+class CancellationOutcome(StrEnum):
+    """取消结果：明确区分终止、已终态、待定、不支持和失败。"""
+
+    TERMINATED = "terminated"
+    """真实执行 Task 已终止（协作退出或强制取消成功）。"""
+
+    ALREADY_TERMINAL = "already_terminal"
+    """执行记录不存在或 worker_task 已 done（已是终态）。"""
+
+    CANCEL_PENDING = "cancel_pending"
+    """取消信号已发但真实执行未终止（协程吞掉 CancelledError）。"""
+
+    UNSUPPORTED = "unsupported"
+    """Runtime 不支持取消该执行。"""
+
+    FAILED = "failed"
+    """取消过程中发生意外异常。"""
+
 
 class DomainError(Exception):
     def __init__(
@@ -115,14 +136,56 @@ class TaskWaitTimeoutError(DomainError):
     与 TaskExecutionTimeoutError 区分：
     - TaskWaitTimeoutError 表示等待事件/结果超时，不修改 Attempt 执行状态；
     - TaskExecutionTimeoutError 表示 Attempt 自身运行超时，已到达终态。
+
+    retry_safe 语义：
+    - retry_safe=True 表示超时后已确认旧 Attempt 真实执行终止，可安全创建新 Attempt；
+    - retry_safe=False 表示未确认旧执行终止，不可 retry（应由调用方隔离处理）。
     """
 
-    def __init__(self, task_id: str, timeout: float) -> None:
+    def __init__(
+        self,
+        task_id: str,
+        timeout: float,
+        *,
+        retry_safe: bool = False,
+    ) -> None:
         super().__init__(
             code="task_wait_timeout",
             message=f"任务等待超时: task={task_id}, timeout={timeout}s",
-            retryable=True,
-            details={"task_id": task_id, "timeout": timeout},
+            retryable=retry_safe,
+            details={
+                "task_id": task_id,
+                "timeout": timeout,
+                "retry_safe": retry_safe,
+            },
+        )
+        self.retry_safe = retry_safe
+
+
+class TaskCancellationUnconfirmedError(DomainError):
+    """取消未确认：cancel_task 未能确认真实执行已终止。
+
+    与 TaskWaitTimeoutError 区分：
+    - TaskWaitTimeoutError(retry_safe=True) 表示等待超时但旧执行已确认终止，可安全 retry；
+    - TaskCancellationUnconfirmedError 表示取消未成功，旧执行可能仍在运行，不可 retry。
+
+    触发条件：cancel_task 返回 CANCEL_PENDING / UNSUPPORTED / FAILED。
+    """
+
+    def __init__(
+        self,
+        task_id: str,
+        attempt_id: str,
+        outcome: str | None = None,
+    ) -> None:
+        detail: dict[str, object] = {"task_id": task_id, "attempt_id": attempt_id}
+        if outcome is not None:
+            detail["outcome"] = outcome
+        super().__init__(
+            code="task_cancel_unconfirmed",
+            message=f"取消未确认: task={task_id}, attempt={attempt_id}",
+            retryable=False,
+            details=detail,
         )
 
 
@@ -201,6 +264,7 @@ class CASConflictError(DomainError):
 
 
 __all__ = [
+    "CancellationOutcome",
     "DomainError",
     "InvalidTransitionError",
     "RuntimeNotReadyError",
@@ -210,6 +274,7 @@ __all__ = [
     "RuntimeNotFoundError",
     "TaskTimeoutError",
     "TaskWaitTimeoutError",
+    "TaskCancellationUnconfirmedError",
     "TaskExecutionTimeoutError",
     "WaitTimeoutError",
     "RuntimeStopTimeoutError",
