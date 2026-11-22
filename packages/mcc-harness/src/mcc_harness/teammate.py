@@ -439,18 +439,9 @@ class TeammateRuntime:
                 max_cost_usd=budget_usd,
                 hooks=self._hooks,
             )
-        return AgentLoop(
-            llm=self._llm,
-            registry=teammate_registry,
-            ctx=ctx,
-            system=self.spec.system,
-            model=self.spec.model,
-            max_tokens=self.spec.max_tokens,
-            max_iterations=self.spec.max_iterations,
-            temperature=0.0,
-            permission=self._permission,
-            max_cost_usd=budget_usd,
-            hooks=self._hooks,
+        raise ValueError(
+            "agent_factory is required to build agent loop"
+            " (direct AgentLoop construction has been removed)",
         )
 
     def build_agent_executor(self, cwd: Path | None = None) -> Any:

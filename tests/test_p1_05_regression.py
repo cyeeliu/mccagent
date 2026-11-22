@@ -240,14 +240,13 @@ class TestSubagentExecutorFactoryPath:
         factory_context: FactoryContext,
         tool_context: ToolContext,
     ) -> None:
-        """新路径不应调用 runner.run（_UnusedRunner.run 会 raise AssertionError）。"""
+        """新路径经 agent_factory 装配并执行，不依赖 runner。"""
         spec = _make_spec()
         executor = SubagentExecutor(
             spec,
             tool_context,
             agent_factory=agent_factory,
             factory_context=factory_context,
-            runner=_UnusedRunner(),
         )
         result = await executor.execute(_runtime_task())
         assert result.status is TaskStatus.SUCCEEDED
@@ -367,20 +366,9 @@ class TestSubagentExecutorBackwardCompat:
         self,
         tool_context: ToolContext,
     ) -> None:
-        """仅传 runner 而无 factory 时 raise ValueError，不走旧委托路径。"""
-
-        class _StubRunner:
-            async def run(
-                self, spec: SubagentSpec, task: str, ctx: ToolContext, **kw: object
-            ) -> SubagentResult:
-                return SubagentResult(
-                    name=spec.name,
-                    summary="legacy done",
-                    status=SubagentStatus.COMPLETED,
-                )
-
+        """无 factory 时 raise ValueError，runner 参数已移除。"""
         spec = _make_spec()
-        executor = SubagentExecutor(spec, tool_context, runner=_StubRunner())
+        executor = SubagentExecutor(spec, tool_context)
         with pytest.raises(ValueError, match="agent_factory and factory_context are required"):
             await executor.execute(_runtime_task())
 

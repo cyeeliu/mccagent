@@ -36,6 +36,7 @@ from mcc_harness import (
     default_presets,
 )
 from mcc_harness.agent import AgentRun
+from mcc_harness.execution import DefaultAgentFactory
 from mcc_llm.mock import MockLlm, single_text_turn
 from mcc_tools import ToolRegistry, default_registry
 
@@ -653,6 +654,7 @@ class TestRuntimeFactory:
             bus=bus,
             plan_store=plan_store,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         rt = factory.create_persistent_v2(teammate, bus)
         assert isinstance(rt, PersistentRuntimeV2)
@@ -713,6 +715,7 @@ class TestRuntimeFactory:
             bus=bus,
             plan_store=plan_store,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         rt = factory.create_persistent_v2(teammate, bus)
         assert isinstance(rt, PersistentRuntimeV2)

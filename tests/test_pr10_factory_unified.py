@@ -9,14 +9,13 @@
 
 修复后：
 - create_runtime() 成为唯一装配入口，支持 INTERACTIVE/TASK/PERSISTENT。
-- create() 在 agent_loop 缺失时委托 create_runtime() 从 AgentDefinition 装配。
+- create() 委托 create_runtime() 从 AgentDefinition 装配。
 - _assemble_agent_loop() 使用 execution_profile.budget_tokens 设置 max_cost_usd。
-- build_interactive_runtime_v2() 和 create_interactive_runtime() 标记 deprecated。
+- build_interactive_runtime_v2() 和 create_interactive_runtime() 已删除（PR-28）。
 """
 
 from __future__ import annotations
 
-import warnings
 from typing import Any
 
 import pytest
@@ -26,24 +25,6 @@ from mcc_core.runtime.enums import RuntimeKind
 from mcc_harness.execution import DefaultAgentFactory, FactoryContext, SessionContext
 
 # -- 桩对象 --
-
-
-class _StubAgentLoop:
-    """轻量 AgentLoop 桩。"""
-
-    def __init__(self, model: str = "stub-model") -> None:
-        self.model = model
-        self.registry = None
-
-
-class _StubBuilder:
-    """轻量 AgentLoopBuilder 桩。"""
-
-    def __init__(self, agent: _StubAgentLoop | None = None) -> None:
-        self._agent = agent or _StubAgentLoop()
-
-    def build(self) -> _StubAgentLoop:
-        return self._agent
 
 
 class _StubTeammateSpec:
@@ -225,27 +206,3 @@ class TestPr10AssembleAgentLoopUsesBudget:
         assert isinstance(runtime, InteractiveRuntimeV2)
         expected = token_budget_to_usd(42_000, "m1")
         assert runtime.agent.max_cost_usd == pytest.approx(expected)
-
-
-class TestPr10DeprecationWarnings:
-    """build_interactive_runtime_v2 / create_interactive_runtime 标记 deprecated。"""
-
-    def test_build_interactive_runtime_v2_emits_deprecation_warning(self) -> None:
-        factory = DefaultAgentFactory()
-        builder = _StubBuilder()
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            factory.build_interactive_runtime_v2(builder, agent_id="a1")
-            assert any(issubclass(x.category, DeprecationWarning) for x in w), (
-                "build_interactive_runtime_v2 should emit DeprecationWarning"
-            )
-
-    def test_create_interactive_runtime_emits_deprecation_warning(self) -> None:
-        factory = DefaultAgentFactory()
-        agent = _StubAgentLoop()
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            factory.create_interactive_runtime(agent, agent_id="a1")
-            assert any(issubclass(x.category, DeprecationWarning) for x in w), (
-                "create_interactive_runtime should emit DeprecationWarning"
-            )

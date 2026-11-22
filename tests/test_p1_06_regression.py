@@ -275,27 +275,22 @@ class TestCreateExecutorFromDefinition:
         assert executor.agent_id == "agent-p1-06"
 
 
-class TestBackwardCompatibility:
-    """旧 create() 和 create_executor(agent_loop) 向后兼容。"""
+class TestDefinitionDrivenCreation:
+    """create() 和 create_executor() 从 AgentDefinition 装配（PR-28 后旧 API 已删除）。"""
 
     @pytest.mark.asyncio
-    async def test_old_create_interactive_still_works(self, tmp_path):
+    async def test_create_interactive_from_definition(self, tmp_path):
         from mcc_core import ToolContext as TC
         from mcc_harness.execution import SessionContext
         from mcc_harness.runtime.interactive import InteractiveRuntimeV2
 
-        class StubLoop:
-            model = "stub"
-            registry = None
-
         ctx = TC(cwd=tmp_path, session_id="s1")
         session = SessionContext(
-            llm=None,
-            registry=None,
+            llm=MockLlm([single_text_turn("ok")]),
+            registry=default_registry(),
             tool_context=ctx,
             work_dir=tmp_path,
             config=None,
-            agent_loop=StubLoop(),
         )
         factory = DefaultAgentFactory(session)
         definition = AgentDefinition(
@@ -308,16 +303,20 @@ class TestBackwardCompatibility:
         runtime = await factory.create(definition)
         assert isinstance(runtime, InteractiveRuntimeV2)
 
-    def test_old_create_executor_from_agent_loop_still_works(self):
+    def test_create_executor_from_definition(self, factory_context):
         from mcc_harness.execution import AgentLoopExecutor
 
-        class StubLoop:
-            model = "stub"
-            registry = None
-
         factory = DefaultAgentFactory()
+        definition = AgentDefinition(
+            agent_id="a1",
+            name="t",
+            role="t",
+            description="t",
+            model_profile=ModelProfile(model_id="m1"),
+        )
         executor = factory.create_executor(
-            StubLoop(),
+            definition,
+            factory_context,
             runtime_id="r1",
             agent_id="a1",
         )

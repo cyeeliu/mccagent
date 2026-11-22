@@ -42,13 +42,11 @@ class SubagentExecutor:
         *,
         agent_factory: Any | None = None,
         factory_context: Any | None = None,
-        runner: Any | None = None,
     ) -> None:
         self._spec = spec
         self._ctx = ctx
         self._agent_factory = agent_factory
         self._factory_context = factory_context
-        self._runner = runner
         self._closed = False
 
     async def execute(

@@ -30,6 +30,7 @@ from mcc_harness import (
     TeammateSpec,
     default_presets,
 )
+from mcc_harness.execution import DefaultAgentFactory
 from mcc_llm.mock import MockLlm, single_text_turn
 from mcc_tools import ToolRegistry, default_registry
 
@@ -95,6 +96,7 @@ def _make_persistent(
         bus=bus,
         plan_store=plan_store,
         base_dir=tmp_path,
+        agent_factory=DefaultAgentFactory(),
     )
     return _build_persistent_from_teammate(rt, bus)
 
@@ -230,6 +232,7 @@ class TestPersistentRuntimeV2:
             bus=bus,
             plan_store=plan_store,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         rt = _build_persistent_from_teammate(teammate, bus)
         await rt.start()
@@ -351,6 +354,7 @@ class TestOldApiCompatibility:
             bus=bus,
             plan_store=plan_store,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         await rt.start("do work")
         assert rt.alive
@@ -377,6 +381,7 @@ class TestOldApiCompatibility:
             bus=bus,
             plan_store=plan_store,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         rt = _build_persistent_from_teammate(teammate, bus)
 
@@ -419,6 +424,7 @@ class TestOldApiCompatibility:
             bus=bus,
             plan_store=plan_store,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         rt = _build_persistent_from_teammate(teammate, bus)
         await rt.start()

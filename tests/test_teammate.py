@@ -21,6 +21,7 @@ from mcc_harness import (
     format_team_events,
     remove_worktree,
 )
+from mcc_harness.execution import DefaultAgentFactory
 from mcc_harness.plan import PlanError, PlanRequest, PlanStatus
 from mcc_harness.runtime.base import RuntimeStatus
 from mcc_harness.runtime.persistent import PersistentRuntimeV2
@@ -599,6 +600,7 @@ def _make_manager(tmp_path, llm=None, max_teammates=4):
         plan_store=plan_store,
         base_dir=tmp_path,
         max_teammates=max_teammates,
+        agent_factory=DefaultAgentFactory(),
     )
 
 
@@ -1186,6 +1188,7 @@ class TestTaskOutcomeDispatch:
             plan_store=plan_store,
             task_store=ts,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         inner_executor = rt.build_agent_executor()
         definition = TeammateDefinition.from_spec(spec)
@@ -1508,6 +1511,7 @@ class TestP105InstructionInjectAndCancel:
             plan_store=plan_store,
             task_store=ts,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
         return rt, bus, ts
 
@@ -1615,6 +1619,7 @@ class TestP105InstructionInjectAndCancel:
             plan_store=plan_store,
             task_store=ts,
             base_dir=tmp_path,
+            agent_factory=DefaultAgentFactory(),
         )
 
         task = ts.create("cancellable task")
@@ -1734,6 +1739,7 @@ def _make_manager_with_coordinator(tmp_path, llm=None, max_teammates=4):
         base_dir=tmp_path,
         max_teammates=max_teammates,
         coordinator=coordinator,
+        agent_factory=DefaultAgentFactory(),
     )
     return mgr, coordinator
 
@@ -1942,6 +1948,7 @@ def _make_manager_with_orchestrator(tmp_path, llm=None, max_teammates=4):
         coordinator=coordinator,
         agent_registry=agent_registry,
         orchestrator=orchestrator,
+        agent_factory=DefaultAgentFactory(),
     )
     return mgr, coordinator, agent_registry, orchestrator
 
@@ -2020,6 +2027,7 @@ def _make_manager_v2(tmp_path, llm=None, max_teammates=4):
         plan_store=plan_store,
         base_dir=tmp_path,
         max_teammates=max_teammates,
+        agent_factory=DefaultAgentFactory(),
     )
 
 
@@ -2225,6 +2233,7 @@ class TestPersistentRuntimeV2SubmitWaitTask:
             coordinator=coordinator,
             agent_registry=agent_registry,
             orchestrator=orchestrator,
+            agent_factory=DefaultAgentFactory(),
         )
         await mgr.spawn("worker", "coder", "task")
         rid = mgr._runtime_ids["worker"]

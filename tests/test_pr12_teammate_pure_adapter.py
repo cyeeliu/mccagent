@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from mcc_harness import LEAD_NAME, MessageBus, PlanStore, TeammateRuntime, TeammateSpec
+from mcc_harness.execution import DefaultAgentFactory
 from mcc_llm.mock import MockLlm, single_text_turn
 from mcc_tools import ToolRegistry
 
@@ -41,6 +42,7 @@ def _make_teammate(tmp_path, llm=None, name="rt_test"):
         bus=bus,
         plan_store=plan_store,
         base_dir=tmp_path,
+        agent_factory=DefaultAgentFactory(),
     )
     return rt, bus
 

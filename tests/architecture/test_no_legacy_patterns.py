@@ -6,7 +6,7 @@
 1. V1 API 拗留 — 不存在 EphemeralRuntime、旧 InteractiveRuntime（非 V2）、
    旧 PersistentRuntime（非 V2）的类定义与引用。
 2. AgentLoop 直接构造 — 仅允许白名单文件构造（AgentLoopBuilder.build、
-   DefaultAgentFactory、SubagentRunner、Teammate 既有路径）。
+   DefaultAgentFactory、SubagentRunner 既有路径）。
 3. run_streaming 调用 — 仅允许白名单文件调用（AgentLoop 自身、
    AgentLoopExecutor、InteractiveRuntimeV2、SubagentRunner、eval 适配器）。
 4. submit_task / wait_task 旧兼容方法调用 — 仅允许 teammate 既有路径调用。
@@ -43,9 +43,8 @@ _V1_FORBIDDEN_NAMES: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 _AGENTLOOP_CTOR_WHITELIST: dict[str, set[int]] = {
     "mcc-harness/src/mcc_harness/agent.py": {1142},  # AgentLoopBuilder.build()
-    "mcc-harness/src/mcc_harness/execution/factory.py": {141},  # DefaultAgentFactory
+    "mcc-harness/src/mcc_harness/execution/factory.py": {131},  # build_agent_loop
     "mcc-harness/src/mcc_harness/subagent.py": {562},  # SubagentRunner 既有路径
-    "mcc-harness/src/mcc_harness/teammate.py": {442},  # Teammate 既有路径
 }
 
 # ---------------------------------------------------------------------------
@@ -63,7 +62,7 @@ _RUN_STREAMING_WHITELIST: dict[str, set[int]] = {
 # submit_task / wait_task 旧兼容方法调用白名单
 # ---------------------------------------------------------------------------
 _SUBMIT_TASK_WHITELIST: dict[str, set[int]] = {
-    "mcc-harness/src/mcc_harness/teammate.py": {1074, 1118},
+    "mcc-harness/src/mcc_harness/teammate.py": {1065, 1109},
 }
 
 _WAIT_TASK_WHITELIST: dict[str, set[int]] = {}

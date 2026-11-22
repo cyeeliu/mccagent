@@ -1,6 +1,6 @@
 """DefaultAgentFactory 单元测试。
 
-验证 Factory 正确收拢 AgentLoop → AgentLoopExecutor → Runtime 的构造链。
+验证 Factory 正确收拢 AgentDefinition → AgentLoop → AgentLoopExecutor → Runtime 的构造链。
 """
 
 from __future__ import annotations
@@ -8,25 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from mcc_harness.execution import DefaultAgentFactory, SessionContext
-
-
-class _StubAgentLoop:
-    """轻量 AgentLoop 桩，避免 LLM 依赖。"""
-
-    def __init__(self, model: str = "stub-model") -> None:
-        self.model = model
-        self.registry = None
-
-
-class _StubBuilder:
-    """轻量 AgentLoopBuilder 桩。"""
-
-    def __init__(self, agent: _StubAgentLoop | None = None) -> None:
-        self._agent = agent or _StubAgentLoop()
-
-    def build(self) -> _StubAgentLoop:
-        return self._agent
+from mcc_harness.execution import DefaultAgentFactory, FactoryContext, SessionContext
+from mcc_llm.mock import MockLlm, single_text_turn
+from mcc_tools import default_registry
 
 
 class _StubTeammateSpec:
@@ -92,42 +76,30 @@ class TestDefaultAgentFactory:
         factory = DefaultAgentFactory(session)
         assert factory.session is session
 
-    def test_build_interactive_runtime_v2_returns_runtime_with_agent(self) -> None:
-        from mcc_harness.runtime.interactive import InteractiveRuntimeV2
+    def test_create_executor_from_definition(self, tmp_path) -> None:
+        """create_executor 从 AgentDefinition 装配 AgentLoopExecutor。"""
+        from mcc_core import ToolContext
+        from mcc_core.runtime import AgentDefinition, ModelProfile
 
         factory = DefaultAgentFactory()
-        builder = _StubBuilder()
-        runtime = factory.build_interactive_runtime_v2(
-            builder,
-            session_id="s1",
-            agent_id="main",
+        ctx = ToolContext(cwd=tmp_path, session_id="s1")
+        context = FactoryContext(
+            llm=MockLlm([single_text_turn("ok")]),
+            registry=default_registry(),
+            tool_context=ctx,
+            work_dir=tmp_path,
+            config=None,
         )
-        assert isinstance(runtime, InteractiveRuntimeV2)
-        assert runtime.agent_id == "main"
-        assert runtime.agent is builder._agent
-
-    def test_build_interactive_runtime_v2_generates_unique_ids(self) -> None:
-        factory = DefaultAgentFactory()
-        rt1 = factory.build_interactive_runtime_v2(_StubBuilder())
-        rt2 = factory.build_interactive_runtime_v2(_StubBuilder())
-        assert rt1.runtime_id != rt2.runtime_id
-
-    def test_create_interactive_runtime_from_agent(self) -> None:
-        factory = DefaultAgentFactory()
-        agent = _StubAgentLoop()
-        runtime = factory.create_interactive_runtime(
-            agent,
-            session_id="s2",
-            agent_id="sub",
+        definition = AgentDefinition(
+            agent_id="a1",
+            name="test",
+            role="test",
+            description="test agent",
+            model_profile=ModelProfile(model_id="m1"),
         )
-        assert runtime.agent is agent
-        assert runtime.session_id == "s2"
-
-    def test_create_executor_wraps_agent_loop(self) -> None:
-        factory = DefaultAgentFactory()
-        agent = _StubAgentLoop()
         executor = factory.create_executor(
-            agent,
+            definition,
+            context,
             runtime_id="r1",
             agent_id="a1",
         )
@@ -142,15 +114,13 @@ class TestDefaultAgentFactory:
         from mcc_core.runtime.enums import RuntimeKind
         from mcc_harness.runtime.interactive import InteractiveRuntimeV2
 
-        agent_loop = _StubAgentLoop()
         ctx = ToolContext(cwd=tmp_path, session_id="s1")
         session = SessionContext(
-            llm=None,
-            registry=None,
+            llm=MockLlm([single_text_turn("ok")]),
+            registry=default_registry(),
             tool_context=ctx,
             work_dir=tmp_path,
             config=None,
-            agent_loop=agent_loop,
         )
         factory = DefaultAgentFactory(session)
         definition = AgentDefinition(
@@ -172,15 +142,13 @@ class TestDefaultAgentFactory:
         from mcc_core.runtime.enums import RuntimeKind
         from mcc_harness.runtime.task_runtime import TaskRuntime
 
-        agent_loop = _StubAgentLoop()
         ctx = ToolContext(cwd=tmp_path, session_id="s1")
         session = SessionContext(
-            llm=None,
-            registry=None,
+            llm=MockLlm([single_text_turn("ok")]),
+            registry=default_registry(),
             tool_context=ctx,
             work_dir=tmp_path,
             config=None,
-            agent_loop=agent_loop,
         )
         factory = DefaultAgentFactory(session)
         definition = AgentDefinition(
@@ -332,15 +300,13 @@ class TestDefaultAgentFactory:
         from mcc_core.runtime import AgentDefinition, ModelProfile
         from mcc_harness.runtime.interactive import InteractiveRuntimeV2
 
-        agent_loop = _StubAgentLoop()
         ctx = ToolContext(cwd=tmp_path, session_id="s1")
         explicit_session = SessionContext(
-            llm=None,
-            registry=None,
+            llm=MockLlm([single_text_turn("ok")]),
+            registry=default_registry(),
             tool_context=ctx,
             work_dir=tmp_path,
             config=None,
-            agent_loop=agent_loop,
         )
         factory = DefaultAgentFactory()
         definition = AgentDefinition(
@@ -408,7 +374,6 @@ class TestSessionContext:
             work_dir=tmp_path,
             config=None,
         )
-        assert session.agent_loop is None
         assert session.teammate is None
         assert session.bus is None
 
@@ -416,7 +381,6 @@ class TestSessionContext:
         from mcc_core import ToolContext
 
         ctx = ToolContext(cwd=tmp_path, session_id="s1")
-        agent_loop = _StubAgentLoop()
         teammate = _StubTeammate()
         bus = object()
         session = SessionContext(
@@ -425,10 +389,8 @@ class TestSessionContext:
             tool_context=ctx,
             work_dir=tmp_path,
             config=None,
-            agent_loop=agent_loop,
             teammate=teammate,
             bus=bus,
         )
-        assert session.agent_loop is agent_loop
         assert session.teammate is teammate
         assert session.bus is bus
