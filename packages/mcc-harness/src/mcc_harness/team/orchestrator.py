@@ -475,18 +475,16 @@ class TeamOrchestrator:
         bus: MessageBus,
         plan_store: PlanStore,
         dispatcher: TaskDispatcher,
-        task_store: Any | None = None,
+        task_store: TaskStoreProtocol | None = None,
         budget: AgentBudget | None = None,
         planner: Planner | None = None,
         scheduler: TaskScheduler | None = None,
         coordinator: RuntimeCoordinator | None = None,
-        async_task_store: TaskStoreProtocol | None = None,
     ) -> None:
         self._registry = registry
         self._bus = bus
         self._plan_store = plan_store
         self._task_store = task_store
-        self._async_task_store = async_task_store
         self._budget = budget
         self._planner = planner or SimplePlanner()
         self._scheduler = scheduler or CapabilityScheduler()
@@ -511,12 +509,8 @@ class TeamOrchestrator:
         return self._plan_store
 
     @property
-    def task_store(self) -> Any | None:
+    def task_store(self) -> TaskStoreProtocol | None:
         return self._task_store
-
-    @property
-    def async_task_store(self) -> TaskStoreProtocol | None:
-        return self._async_task_store
 
     @property
     def dispatcher(self) -> TaskDispatcher:
@@ -655,16 +649,13 @@ class TeamOrchestrator:
         for assignment in assignments:
             run.assignments.append(assignment)
             run.agent_ids.add(assignment.agent_id)
-            if assignment.task_id and self._async_task_store is not None:
+            if assignment.task_id and self._task_store is not None:
                 with contextlib.suppress(Exception):
-                    await self._async_task_store.claim_task(
+                    await self._task_store.claim_task(
                         assignment.task_id,
                         assignment.agent_id,
                         lease_seconds=run.team.policy.task_lease_secs,
                     )
-            elif assignment.task_id and self._task_store is not None:
-                with contextlib.suppress(Exception):
-                    self._task_store.claim(assignment.task_id, assignment.agent_id)
 
         return run
 
@@ -673,25 +664,16 @@ class TeamOrchestrator:
 
         无 TaskStore 时生成唯一占位 ID。
         """
-        if self._async_task_store is not None:
-            task_ids: list[str] = []
-            for spec in specs:
-                task = await self._async_task_store.create_task(
-                    subject=spec.subject,
-                    description=spec.description,
-                    priority=spec.priority,
-                )
-                task_ids.append(task.task_id)
-            return task_ids
         if self._task_store is None:
             return [f"task_{i:04d}" for i in range(len(specs))]
-        task_ids = []
+        task_ids: list[str] = []
         for spec in specs:
-            task = self._task_store.create(
+            task = await self._task_store.create_task(
                 subject=spec.subject,
                 description=spec.description,
+                priority=spec.priority,
             )
-            task_ids.append(task.id)
+            task_ids.append(task.task_id)
         return task_ids
 
     async def pause(self, run_id: str) -> TeamRun:
@@ -755,18 +737,13 @@ class TeamOrchestrator:
                 "cancel",
                 kind="cancel",
             )
-        if self._async_task_store is not None:
+        if self._task_store is not None:
             for task_id in run.task_ids:
                 if task_id:
                     with contextlib.suppress(Exception):
                         await self._async_transition_to_terminal(
                             task_id, TaskStatus.CANCELLED,
                         )
-        elif self._task_store is not None:
-            for task_id in run.task_ids:
-                if task_id:
-                    with contextlib.suppress(Exception):
-                        self._task_store.cancel(task_id, reason=reason)
         run.status = TeamRunStatus.CANCELLED
         run.finished_at = time.time()
         run.error = reason or None
@@ -835,25 +812,12 @@ class TeamOrchestrator:
         )
         run.results.append(result)
 
-        if self._async_task_store is not None and task_id:
+        if self._task_store is not None and task_id:
             try:
                 target = TaskStatus.SUCCEEDED if error is None else TaskStatus.FAILED
                 await self._async_transition_to_terminal(
                     task_id, target, agent_id=agent_id,
                 )
-            except Exception:
-                logger.warning(
-                    "async task_store update failed for task %s (agent %s)",
-                    task_id,
-                    agent_id,
-                    exc_info=True,
-                )
-        elif self._task_store is not None and task_id:
-            try:
-                if error is None:
-                    self._task_store.complete(task_id, agent_id)
-                else:
-                    self._task_store.fail(task_id, agent_id, error=error)
             except Exception:
                 logger.warning(
                     "task_store update failed for task %s (agent %s)",
@@ -1022,12 +986,9 @@ class TeamOrchestrator:
                             outcome = "succeeded"
                             return
                         if attempt < max_attempts:
-                            if self._async_task_store is not None and assignment.task_id:
+                            if self._task_store is not None and assignment.task_id:
                                 with contextlib.suppress(Exception):
                                     await self._async_retry_task(assignment.task_id)
-                            elif self._task_store and assignment.task_id:
-                                with contextlib.suppress(Exception):
-                                    self._task_store.retry(assignment.task_id)
                             continue
                         with contextlib.suppress(RunStateError):
                             await self.complete_task(
@@ -1053,12 +1014,9 @@ class TeamOrchestrator:
                         if isinstance(e, TaskWaitTimeoutError):
                             can_retry = e.retry_safe
                         if attempt < max_attempts and can_retry:
-                            if self._async_task_store is not None and assignment.task_id:
+                            if self._task_store is not None and assignment.task_id:
                                 with contextlib.suppress(Exception):
                                     await self._async_retry_task(assignment.task_id)
-                            elif self._task_store and assignment.task_id:
-                                with contextlib.suppress(Exception):
-                                    self._task_store.retry(assignment.task_id)
                             continue
                         with contextlib.suppress(RunStateError):
                             await self.complete_task(
@@ -1214,9 +1172,10 @@ class TeamOrchestrator:
         """通过 async store 将任务转移到终态，自动走中间状态。
 
         SUCCEEDED 只能从 RUNNING 转入，因此从 DISPATCHED/ACCEPTED 等
-        中间状态需逐步迁移。FAILED 和 CANCELLED 可从多数非终态直接转入。
+        中间状态需逐步迁移。FAILED 从 PENDING/QUEUED 需先经 DISPATCHED。
+        CANCELLED 可从所有非终态直接转入。
         """
-        store = self._async_task_store
+        store = self._task_store
         if store is None:
             return
         task = await store.get_task(task_id)
@@ -1251,6 +1210,18 @@ class TeamOrchestrator:
                 task_id, task.status, TaskStatus.SUCCEEDED, agent_id=agent_id,
             )
         elif target is TaskStatus.FAILED:
+            failed_intermediate: dict[TaskStatus, list[TaskStatus]] = {
+                TaskStatus.PENDING: [TaskStatus.DISPATCHED],
+                TaskStatus.QUEUED: [TaskStatus.DISPATCHED],
+            }
+            steps = failed_intermediate.get(task.status, [])
+            for next_status in steps:
+                await store.transition_task(
+                    task_id, task.status, next_status, agent_id=agent_id,
+                )
+                task = await store.get_task(task_id)
+                if task is None:
+                    return
             await store.transition_task(
                 task_id, task.status, TaskStatus.FAILED, agent_id=agent_id,
             )
@@ -1261,7 +1232,7 @@ class TeamOrchestrator:
 
     async def _async_retry_task(self, task_id: str) -> None:
         """通过 async store 重置失败/超时任务以供重试。"""
-        store = self._async_task_store
+        store = self._task_store
         if store is None:
             return
         task = await store.get_task(task_id)
@@ -1325,52 +1296,9 @@ class TeamOrchestrator:
         当 TaskStore 状态非终态（如 pending）但缓存有终态结果时，
         使用缓存结果（处理 TaskStore 写入失败的边界情况）。
         """
-        if self._async_task_store is not None:
-            return await self._async_aggregate_results(run)
         if self._task_store is None:
             return tuple(run.results)
-
-        terminal_statuses = frozenset(
-            {"completed", "failed", "timeout", "cancelled", "budget_exceeded"}
-        )
-        cache: dict[str, AgentResult] = {r.task_id: r for r in run.results}
-        results: list[AgentResult] = []
-        for tid in run.task_ids:
-            try:
-                task = self._task_store.load(tid)
-            except Exception:
-                cached = cache.get(tid)
-                if cached is not None:
-                    results.append(cached)
-                continue
-            cached = cache.get(tid)
-            # TaskStore 终态 → 以 TaskStore 为准
-            if task.status in terminal_statuses:
-                results.append(
-                    AgentResult(
-                        agent_id=task.owner_agent_id or task.owner or "",
-                        task_id=task.id,
-                        status=task.status,
-                        summary=cached.summary if cached else "",
-                        error=task.error,
-                        cost_usd=cached.cost_usd if cached else 0.0,
-                    )
-                )
-            elif cached is not None and cached.status in terminal_statuses:
-                # TaskStore 非终态但缓存有终态 → 使用缓存（TaskStore 写入失败）
-                results.append(cached)
-            else:
-                results.append(
-                    AgentResult(
-                        agent_id=task.owner_agent_id or task.owner or "",
-                        task_id=task.id,
-                        status=task.status,
-                        summary=cached.summary if cached else "",
-                        error=task.error,
-                        cost_usd=cached.cost_usd if cached else 0.0,
-                    )
-                )
-        return tuple(results)
+        return await self._async_aggregate_results(run)
 
     async def _async_aggregate_results(self, run: TeamRun) -> tuple[AgentResult, ...]:
         """从 async TaskStore 聚合 AgentResult。
@@ -1382,7 +1310,7 @@ class TeamOrchestrator:
         results: list[AgentResult] = []
         for tid in run.task_ids:
             try:
-                task = await self._async_task_store.get_task(tid)
+                task = await self._task_store.get_task(tid)
             except Exception:
                 cached = cache.get(tid)
                 if cached is not None:

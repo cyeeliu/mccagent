@@ -40,6 +40,7 @@ from mcc_harness import (
     TeamRunStatus,
     WaitTimeoutError,
 )
+from mcc_harness.runtime import TaskStoreAdapter
 from mcc_tools import TaskStore
 
 # -- fixtures --
@@ -66,8 +67,8 @@ def plan_store() -> PlanStore:
 
 
 @pytest.fixture
-def task_store(tmp_base: Path) -> TaskStore:
-    return TaskStore(tmp_base / ".tasks")
+def task_store(tmp_base: Path) -> TaskStoreAdapter:
+    return TaskStoreAdapter(TaskStore(tmp_base / ".tasks"))
 
 
 @pytest.fixture
@@ -288,7 +289,7 @@ class TestPR04WaitTimeoutCapture:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """第一次等待超时(TaskWaitTimeoutError) → 旧 attempt 标记 TIMED_OUT → 重试成功。"""
@@ -327,7 +328,7 @@ class TestPR04WaitTimeoutCapture:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """等待超时且不重试时，attempt 仍被标记为 TIMED_OUT。"""
@@ -362,7 +363,7 @@ class TestPR04WaitTimeoutCapture:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """TaskWaitTimeoutError 不落入通用 except Exception 分支。

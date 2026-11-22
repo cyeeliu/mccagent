@@ -13,7 +13,14 @@ import unittest.mock
 from pathlib import Path
 
 import pytest
-from mcc_core.runtime import RuntimeCapabilities, RuntimeEvent, RuntimeEventType, TaskHandle
+from mcc_core.runtime import (
+    InMemoryTaskStore,
+    RuntimeCapabilities,
+    RuntimeEvent,
+    RuntimeEventType,
+    TaskHandle,
+    TaskStatus,
+)
 from mcc_core.runtime.errors import TaskTimeoutError
 from mcc_harness import (
     AgentDescriptor,
@@ -46,7 +53,7 @@ from mcc_harness import (
     TeamRunStatus,
     WaitTimeoutError,
 )
-from mcc_tools import TaskStore
+from mcc_tools import TaskStore  # kept for type compat in helper signatures
 
 # -- fixture --
 
@@ -72,8 +79,8 @@ def plan_store() -> PlanStore:
 
 
 @pytest.fixture
-def task_store(tmp_base: Path) -> TaskStore:
-    return TaskStore(tmp_base / ".tasks")
+def task_store() -> InMemoryTaskStore:
+    return InMemoryTaskStore()
 
 
 @pytest.fixture
@@ -101,7 +108,7 @@ def orchestrator_with_tasks(
     registry: AgentRegistry,
     bus: MessageBus,
     plan_store: PlanStore,
-    task_store: TaskStore,
+    task_store: InMemoryTaskStore,
     fake_dispatcher: FakeDispatcher,
 ) -> TeamOrchestrator:
     return TeamOrchestrator(
@@ -391,8 +398,8 @@ class TestStartRun:
         run = await orch.start(team, "task A\ntask B")
         for tid in run.task_ids:
             if tid:
-                task = orch.task_store.load(tid)
-                assert task.status == "in_progress"
+                task = await orch.task_store.get_task(tid)
+                assert task.status == TaskStatus.DISPATCHED
 
 
 # -- pause / resume --
@@ -487,8 +494,8 @@ class TestCancelShutdown:
         await orch.cancel(run.run_id)
         for tid in run.task_ids:
             if tid:
-                task = orch.task_store.load(tid)
-                assert task.status == "cancelled"
+                task = await orch.task_store.get_task(tid)
+                assert task.status == TaskStatus.CANCELLED
 
 
 # -- complete_task / 结果汇总 --
@@ -556,8 +563,8 @@ class TestCompleteTask:
         tid = sorted(run.task_ids)[0]
         aid = sorted(run.agent_ids)[0]
         await orch.complete_task(run.run_id, aid, tid, summary="ok")
-        task = orch.task_store.load(tid)
-        assert task.status == "completed"
+        task = await orch.task_store.get_task(tid)
+        assert task.status == TaskStatus.SUCCEEDED
 
     async def test_complete_failure_updates_task_store(self, orchestrator_with_tasks):
         orch = orchestrator_with_tasks
@@ -567,8 +574,8 @@ class TestCompleteTask:
         tid = sorted(run.task_ids)[0]
         aid = sorted(run.agent_ids)[0]
         await orch.complete_task(run.run_id, aid, tid, error="bad")
-        task = orch.task_store.load(tid)
-        assert task.status == "failed"
+        task = await orch.task_store.get_task(tid)
+        assert task.status == TaskStatus.FAILED
 
 
 # -- 查询：get_run / list_runs / progress --
@@ -758,8 +765,8 @@ class TestEndToEnd:
         await orch.cancel(run.run_id, reason="用户取消")
         assert run.status == TeamRunStatus.CANCELLED
         for tid in task_list[1:]:
-            task = orch.task_store.load(tid)
-            assert task.status == "cancelled"
+            task = await orch.task_store.get_task(tid)
+            assert task.status == TaskStatus.CANCELLED
 
     async def test_full_flow_pause_resume(self, orchestrator_with_tasks):
         orch = orchestrator_with_tasks
@@ -965,7 +972,7 @@ class TestSchedulableTaskAssociation:
         assert len(run.assignments) == 1
         assignment = run.assignments[0]
         assert assignment.task_spec.subject == "review code"
-        task = orch.task_store.load(assignment.task_id)
+        task = await orch.task_store.get_task(assignment.task_id)
         assert task.subject == "review code"
 
     async def test_scheduler_reorder_preserves_task_id(
@@ -998,7 +1005,7 @@ class TestSchedulableTaskAssociation:
 
         assert len(run.assignments) == 3
         for assignment in run.assignments:
-            task = orch.task_store.load(assignment.task_id)
+            task = await orch.task_store.get_task(assignment.task_id)
             assert task.subject == assignment.task_spec.subject
 
     async def test_capability_scheduler_preserves_task_id_on_skip(
@@ -1211,7 +1218,7 @@ def orchestrator_with_coordinator(
     registry: AgentRegistry,
     bus: MessageBus,
     plan_store: PlanStore,
-    task_store: TaskStore,
+    task_store: InMemoryTaskStore,
     coordinator: RuntimeCoordinator,
     fake_dispatcher: FakeDispatcher,
 ) -> TeamOrchestrator:
@@ -1299,7 +1306,7 @@ class TestOrchestratorExecutionLoop:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         policy = TeamPolicy(max_concurrent_tasks=1)
@@ -1346,7 +1353,7 @@ class TestOrchestratorExecutionLoop:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         policy = TeamPolicy(task_lease_secs=10.0)
@@ -1494,7 +1501,7 @@ class TestOrchestratorExecutionLoop:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         class EmptyPlanner:
@@ -1559,7 +1566,7 @@ class TestOrchestratorDagDependencyPolicy:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         """ALL_SUCCESS（默认）：base 失败 → dependent 不执行。"""
@@ -1600,7 +1607,7 @@ class TestOrchestratorDagDependencyPolicy:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         """ALL_SUCCESS（默认）：base 成功 → dependent 执行。"""
@@ -1639,7 +1646,7 @@ class TestOrchestratorDagDependencyPolicy:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         """依赖 subject 无 Assignment（被 Scheduler 过滤）→ dependent 跳过。"""
@@ -1679,7 +1686,7 @@ class TestOrchestratorDagDependencyPolicy:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         """ALL_TERMINAL：base 失败（到达终态）→ dependent 仍执行。"""
@@ -1718,7 +1725,7 @@ class TestOrchestratorDagDependencyPolicy:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: InMemoryTaskStore,
         coordinator: RuntimeCoordinator,
     ):
         """ANY_SUCCESS：一个依赖成功、一个失败 → dependent 执行。"""
@@ -1921,11 +1928,12 @@ class TestOrchestratorCollectFromTaskStore:
 
         result = await orch.collect_results(run.run_id)
         statuses = {r.task_id: r.status for r in result.results}
-        task1 = orch.task_store.load(task_list[0])
-        task2 = orch.task_store.load(task_list[1])
-        assert statuses[task_list[0]] == task1.status
-        assert statuses[task_list[1]] == task2.status
-        assert task2.status == "failed", "TaskStore 应为 failed"
+        task1 = await orch.task_store.get_task(task_list[0])
+        task2 = await orch.task_store.get_task(task_list[1])
+        assert statuses[task_list[0]] == "completed"
+        assert statuses[task_list[1]] == "failed"
+        assert task1.status == TaskStatus.SUCCEEDED
+        assert task2.status == TaskStatus.FAILED, "TaskStore 应为 failed"
 
     async def test_progress_from_task_store(
         self,

@@ -372,7 +372,7 @@ class TestPR15E2EDagDependencyFailure:
             registry=registry,
             bus=bus,
             plan_store=plan_store,
-            task_store=task_store,
+            task_store=adapter,
             coordinator=coordinator,
             dispatcher=dispatcher,
         )

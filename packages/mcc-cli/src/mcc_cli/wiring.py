@@ -395,8 +395,7 @@ def _wire_team(
         registry=agent_registry,
         bus=bus,
         plan_store=plan_store,
-        task_store=task_store,
-        async_task_store=async_task_store,
+        task_store=async_task_store,
         coordinator=coordinator,
         dispatcher=dispatcher,
     )

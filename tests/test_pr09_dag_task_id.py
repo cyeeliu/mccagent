@@ -32,6 +32,7 @@ from mcc_harness import (
     TeamOrchestrator,
     TeamRunStatus,
 )
+from mcc_harness.runtime import TaskStoreAdapter
 from mcc_tools import TaskStore
 
 # 复用 test_orchestrator.py 中的测试辅助类
@@ -67,8 +68,8 @@ def plan_store() -> PlanStore:
 
 
 @pytest.fixture
-def task_store(tmp_base: Path) -> TaskStore:
-    return TaskStore(tmp_base / ".tasks")
+def task_store(tmp_base: Path) -> TaskStoreAdapter:
+    return TaskStoreAdapter(TaskStore(tmp_base / ".tasks"))
 
 
 @pytest.fixture
@@ -108,7 +109,7 @@ def _build_orch(
     registry: AgentRegistry,
     bus: MessageBus,
     plan_store: PlanStore,
-    task_store: TaskStore,
+    task_store: TaskStoreAdapter,
     coordinator: RuntimeCoordinator,
     dispatcher: FakeDispatcher,
     specs: list[TaskSpec],
@@ -151,7 +152,7 @@ class TestPr09DagTaskIdKey:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """两个相同 subject 的任务都成功 → 依赖任务正常执行。"""
@@ -191,7 +192,7 @@ class TestPr09DagTaskIdKey:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """同名 subject 一个成功一个失败 → ALL_SUCCESS 下依赖任务跳过。
@@ -245,7 +246,7 @@ class TestPr09DagTaskIdKey:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """同名 subject 一个成功一个失败 → ALL_TERMINAL 下依赖任务执行。
@@ -289,7 +290,7 @@ class TestPr09DagTaskIdKey:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """两个同名 subject 的任务结果独立追踪，不互相覆盖。"""

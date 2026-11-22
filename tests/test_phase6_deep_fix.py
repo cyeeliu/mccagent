@@ -33,6 +33,7 @@ from mcc_harness import (
     TeamRunStatus,
     WaitTimeoutError,
 )
+from mcc_harness.runtime import TaskStoreAdapter
 from mcc_tools import TaskStore
 
 # -- fixture --
@@ -59,8 +60,8 @@ def plan_store() -> PlanStore:
 
 
 @pytest.fixture
-def task_store(tmp_base: Path) -> TaskStore:
-    return TaskStore(tmp_base / ".tasks")
+def task_store(tmp_base: Path) -> TaskStoreAdapter:
+    return TaskStoreAdapter(TaskStore(tmp_base / ".tasks"))
 
 
 @pytest.fixture
@@ -327,7 +328,7 @@ class TestRetryIsolation:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """第一次执行超时 → 旧 attempt 标记 TIMED_OUT → 重试成功。"""
@@ -366,7 +367,7 @@ class TestRetryIsolation:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """超时且不重试时，attempt 仍被标记为 TIMED_OUT。"""
@@ -408,7 +409,7 @@ class TestCascadeCancel:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """执行中 cancel → 活跃 attempt 标记 CANCELLED。"""
@@ -459,7 +460,7 @@ class TestCascadeCancel:
         registry: AgentRegistry,
         bus: MessageBus,
         plan_store: PlanStore,
-        task_store: TaskStore,
+        task_store: TaskStoreAdapter,
         coordinator: RuntimeCoordinator,
     ):
         """cancel 时无活跃 handle，不调用 fail_attempt。"""

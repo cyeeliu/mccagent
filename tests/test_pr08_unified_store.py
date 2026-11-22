@@ -98,7 +98,6 @@ def _make_orchestrator(
     plan_store: PlanStore,
     fake_dispatcher: FakeDispatcher,
     *,
-    async_task_store=None,
     task_store=None,
 ) -> TeamOrchestrator:
     return TeamOrchestrator(
@@ -107,7 +106,6 @@ def _make_orchestrator(
         plan_store=plan_store,
         dispatcher=fake_dispatcher,
         task_store=task_store,
-        async_task_store=async_task_store,
     )
 
 
@@ -136,7 +134,7 @@ class TestPR08AsyncStoreTaskCreation:
         """start 后任务存在于 async store。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=2)
         team = orch.create_team("team-1", "alpha", "lead-1")
@@ -159,8 +157,7 @@ class TestPR08AsyncStoreTaskCreation:
         """async store 提供时，sync store 不被使用。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
-            task_store=sync_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=2)
         team = orch.create_team("team-1", "alpha", "lead-1")
@@ -185,7 +182,7 @@ class TestPR08AsyncStoreCompletion:
         """complete_task 后 async store 中任务状态为 SUCCEEDED。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=1)
         team = orch.create_team("team-1", "alpha", "lead-1")
@@ -210,7 +207,7 @@ class TestPR08AsyncStoreCompletion:
         """complete_task with error 后 async store 中任务状态为 FAILED。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=1)
         team = orch.create_team("team-1", "alpha", "lead-1")
@@ -239,7 +236,7 @@ class TestPR08AsyncStoreAggregation:
         """collect_results 从 async store 读取终态。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=2)
         team = orch.create_team("team-1", "alpha", "lead-1")
@@ -265,7 +262,7 @@ class TestPR08AsyncStoreAggregation:
         """progress 从 async store 读取状态。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=1)
         team = orch.create_team("team-1", "alpha", "lead-1")
@@ -294,7 +291,7 @@ class TestPR08AsyncStoreCancel:
         """cancel 后 async store 中任务状态为 CANCELLED。"""
         orch = _make_orchestrator(
             registry, bus, plan_store, fake_dispatcher,
-            async_task_store=async_task_store,
+            task_store=async_task_store,
         )
         _register_agents(orch, count=1)
         team = orch.create_team("team-1", "alpha", "lead-1")

@@ -458,7 +458,7 @@ def _make_team_e2e(tmp_path, policy=None):
         registry=registry,
         bus=bus,
         plan_store=plan_store,
-        task_store=task_store,
+        task_store=adapter,
         coordinator=coordinator,
         dispatcher=dispatcher,
     )
@@ -757,7 +757,7 @@ def _make_team_e2e_with_dispatcher(tmp_path, policy=None):
         registry=registry,
         bus=bus,
         plan_store=plan_store,
-        task_store=task_store,
+        task_store=adapter,
         coordinator=coordinator,
         dispatcher=dispatcher,
     )

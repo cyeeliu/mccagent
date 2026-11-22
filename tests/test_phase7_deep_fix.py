@@ -24,6 +24,7 @@ from mcc_harness import (
     TeamOrchestrator,
     TeamRunStatus,
 )
+from mcc_harness.runtime import TaskStoreAdapter
 from mcc_tools import TaskStore
 from mcc_tools.task import TaskStatus
 
@@ -51,8 +52,8 @@ def plan_store() -> PlanStore:
 
 
 @pytest.fixture
-def task_store(tmp_base: Path) -> TaskStore:
-    return TaskStore(tmp_base / ".tasks")
+def task_store(tmp_base: Path) -> TaskStoreAdapter:
+    return TaskStoreAdapter(TaskStore(tmp_base / ".tasks"))
 
 
 class _NoOpDispatcher:
@@ -91,7 +92,7 @@ def orchestrator(
     registry: AgentRegistry,
     bus: MessageBus,
     plan_store: PlanStore,
-    task_store: TaskStore,
+    task_store: TaskStoreAdapter,
     dispatcher: _NoOpDispatcher,
 ) -> TeamOrchestrator:
     return TeamOrchestrator(
@@ -144,9 +145,9 @@ async def test_collector_reflects_taskstore_status(orchestrator: TeamOrchestrato
     await orchestrator.complete_task(run_id, agent_map[task_ids[1]], task_ids[1], summary="ok-2")
 
     # 在 TaskStore 中将第一个 task 状态改为 failed
-    task = orchestrator._task_store.load(task_ids[0])
+    task = orchestrator._task_store._store.load(task_ids[0])
     modified = dataclasses.replace(task, status=TaskStatus.FAILED.value, error="externally failed")
-    orchestrator._task_store.save(modified)
+    orchestrator._task_store._store.save(modified)
 
     # SimpleResultCollector.collect 应反映 TaskStore 的 failed 状态
     collector = SimpleResultCollector(orchestrator)
@@ -180,9 +181,9 @@ async def test_check_completion_uses_taskstore_failed(orchestrator: TeamOrchestr
     assert run.status == TeamRunStatus.COMPLETED
 
     # 在 TaskStore 中将第一个 task 状态改为 failed
-    task = orchestrator._task_store.load(task_ids[0])
+    task = orchestrator._task_store._store.load(task_ids[0])
     modified = dataclasses.replace(task, status=TaskStatus.FAILED.value, error="externally failed")
-    orchestrator._task_store.save(modified)
+    orchestrator._task_store._store.save(modified)
 
     # 重置 run 为 RUNNING 以便重新检查
     run.status = TeamRunStatus.RUNNING
@@ -213,7 +214,7 @@ async def test_check_completion_ignores_non_terminal(orchestrator: TeamOrchestra
     await orchestrator.complete_task(run_id, agent_map[task_ids[0]], task_ids[0], summary="ok-1")
 
     # 第二个 task 在 TaskStore 中仍是 in_progress（start_from_plan 时被 claim→in_progress）
-    task2 = orchestrator._task_store.load(task_ids[1])
+    task2 = orchestrator._task_store._store.load(task_ids[1])
     assert task2.status == TaskStatus.IN_PROGRESS.value, (
         f"expected second task to be in_progress, got {task2.status}"
     )
@@ -247,9 +248,9 @@ async def test_collector_matches_collect_results_after_external_change(
     await orchestrator.complete_task(run_id, agent_map[task_ids[1]], task_ids[1], error="boom")
 
     # 外部修改：将失败的 task 改为 completed
-    task = orchestrator._task_store.load(task_ids[1])
+    task = orchestrator._task_store._store.load(task_ids[1])
     modified = dataclasses.replace(task, status=TaskStatus.COMPLETED.value, error=None)
-    orchestrator._task_store.save(modified)
+    orchestrator._task_store._store.save(modified)
 
     collector = SimpleResultCollector(orchestrator)
     from_collect = await collector.collect(run_id)
