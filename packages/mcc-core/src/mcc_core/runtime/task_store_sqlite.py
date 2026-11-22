@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from mcc_core.runtime.enums import TaskStatus
+from mcc_core.runtime.enums import TaskStatus, is_valid_task_transition
 from mcc_core.runtime.errors import (
     AttemptNotFoundError,
     CASConflictError,
     InvalidTransitionError,
+    LeaseExpiredError,
     TaskNotFoundError,
 )
 from mcc_core.runtime.identifiers import AgentId, RunId, RuntimeId, TaskId
@@ -417,6 +418,11 @@ class SqliteTaskStore:
                         record.status.value,
                         to_status.value,
                     )
+                if not is_valid_task_transition(record.status, to_status):
+                    raise InvalidTransitionError(
+                        record.status.value,
+                        to_status.value,
+                    )
                 now = _now()
                 new_version = record.version + 1
                 cursor = conn.execute(
@@ -461,7 +467,7 @@ class SqliteTaskStore:
                 if row is None:
                     raise TaskNotFoundError(task_id)
                 record = _row_to_task(row)
-                if record.status is not TaskStatus.PENDING:
+                if record.status not in (TaskStatus.PENDING, TaskStatus.QUEUED):
                     raise InvalidTransitionError(
                         record.status.value,
                         TaskStatus.DISPATCHED.value,
@@ -513,6 +519,8 @@ class SqliteTaskStore:
                 if row is None:
                     raise TaskNotFoundError(task_id)
                 record = _row_to_task(row)
+                if record.agent_id != agent_id:
+                    raise LeaseExpiredError(task_id)
                 now = _now()
                 lease = now + timedelta(seconds=lease_seconds)
                 new_version = record.version + 1
