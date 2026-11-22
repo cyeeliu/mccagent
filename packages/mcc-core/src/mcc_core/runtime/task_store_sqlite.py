@@ -60,12 +60,14 @@ def _txn(conn: sqlite3.Connection) -> None:
     else:
         conn.execute("COMMIT")
 
-_SCHEMA_SQL = """
+_SCHEMA_META_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+"""
 
+_SCHEMA_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS tasks (
     task_id          TEXT PRIMARY KEY,
     subject          TEXT NOT NULL,
@@ -88,7 +90,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE TABLE IF NOT EXISTS attempts (
     attempt_id      TEXT PRIMARY KEY,
-    task_id         TEXT NOT NULL,
+    task_id         TEXT NOT NULL REFERENCES tasks(task_id),
     agent_id        TEXT NOT NULL,
     runtime_id      TEXT,
     status          TEXT NOT NULL,
@@ -107,8 +109,8 @@ CREATE TABLE IF NOT EXISTS attempts (
 
 CREATE TABLE IF NOT EXISTS assignments (
     assignment_id   TEXT PRIMARY KEY,
-    task_id         TEXT NOT NULL,
-    attempt_id      TEXT NOT NULL,
+    task_id         TEXT NOT NULL REFERENCES tasks(task_id),
+    attempt_id      TEXT NOT NULL REFERENCES attempts(attempt_id),
     agent_id        TEXT NOT NULL,
     runtime_id      TEXT,
     status          TEXT NOT NULL,
@@ -273,8 +275,23 @@ class SqliteTaskStore:
                 raise RuntimeError(
                     f"SQLite database error during init: {exc}",
                 ) from exc
-            conn.executescript(_SCHEMA_SQL)
-            # schema version
+            # 先创建 schema_meta 表，再读取已有版本
+            conn.executescript(_SCHEMA_META_SQL)
+            version_row = conn.execute(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            ).fetchone()
+            if version_row is not None:
+                db_version = int(version_row[0])
+                if db_version > _SCHEMA_VERSION:
+                    conn.close()
+                    raise RuntimeError(
+                        f"Database schema version {db_version} is higher than "
+                        f"application version {_SCHEMA_VERSION}; "
+                        f"fail closed to prevent downgrade corruption.",
+                    )
+            # 创建/更新表 schema
+            conn.executescript(_SCHEMA_TABLES_SQL)
+            # 写入 schema version（幂等）
             conn.execute(
                 "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
                 ("schema_version", str(_SCHEMA_VERSION)),
