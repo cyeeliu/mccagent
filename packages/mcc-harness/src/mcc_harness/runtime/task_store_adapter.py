@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,8 @@ from mcc_core.runtime.task_record import (
     TaskAttempt,
     TaskRecord,
 )
+
+logger = logging.getLogger(__name__)
 
 _STATUS_TO_ENUM: dict[str, TaskStatus] = {
     "pending": TaskStatus.PENDING,
@@ -304,6 +307,7 @@ class TaskStoreAdapter:
             try:
                 task = self._store.load(task_id)
             except Exception:
+                logger.warning("get_task: store.load 失败", exc_info=True)
                 return None
             if task is None:
                 return None
@@ -468,14 +472,21 @@ class TaskStoreAdapter:
             if idempotency_key:
                 self._idempotency_index[idempotency_key] = attempt_id
             # 递增底层 Task 的 attempt 计数器，与 InMemoryTaskStore 对齐
-            try:
-                task = self._store.load(task_id)
-                if task is not None:
-                    task.attempt += 1
-                    task.version += 1
-                    self._store.save(task)
-            except Exception:
-                pass
+            def _bump_attempt() -> None:
+                try:
+                    task = self._store.load(task_id)
+                    if task is not None:
+                        task.attempt += 1
+                        task.version += 1
+                        self._store.save(task)
+                except Exception:
+                    logger.warning(
+                        "create_attempt: 递增 Task attempt 计数器失败 (task_id=%s)",
+                        task_id,
+                        exc_info=True,
+                    )
+
+            await asyncio.to_thread(_bump_attempt)
             await asyncio.to_thread(self._save_attempts)
             return attempt
 
@@ -502,7 +513,7 @@ class TaskStoreAdapter:
         ids = self._task_attempts.get(task_id, [])
         return [self._attempts[i] for i in ids if i in self._attempts]
 
-    def _update_task_record_on_attempt_terminal(
+    async def _update_task_record_on_attempt_terminal(
         self,
         attempt: TaskAttempt,
     ) -> None:
@@ -524,23 +535,31 @@ class TaskStoreAdapter:
         if task_status_str is None:
             return
 
-        try:
-            task = self._store.load(attempt.task_id)
-        except Exception:
-            return
-        if task is None:
-            return
-        # 不可重试时才标记 TaskRecord 为终态
-        if task_status_str == "failed":
-            max_att = task.max_attempts or 3
-            if task.attempt < max_att:
-                return  # 仍可重试，不标记终态
-        if task.status != task_status_str:
-            task.status = task_status_str
-            if attempt.error:
-                task.error = attempt.error
-            task.version += 1
-            self._store.save(task)
+        def _sync() -> None:
+            try:
+                task = self._store.load(attempt.task_id)
+            except Exception:
+                logger.warning(
+                    "_update_task_record_on_attempt_terminal: store.load 失败 (task_id=%s)",
+                    attempt.task_id,
+                    exc_info=True,
+                )
+                return
+            if task is None:
+                return
+            # 不可重试时才标记 TaskRecord 为终态
+            if task_status_str == "failed":
+                max_att = task.max_attempts or 3
+                if task.attempt < max_att:
+                    return  # 仍可重试，不标记终态
+            if task.status != task_status_str:
+                task.status = task_status_str
+                if attempt.error:
+                    task.error = attempt.error
+                task.version += 1
+                self._store.save(task)
+
+        await asyncio.to_thread(_sync)
 
     async def complete_attempt(
         self,
@@ -573,7 +592,7 @@ class TaskStoreAdapter:
             attempt.touch()
             await asyncio.to_thread(self._save_attempts)
             # 同步更新底层 TaskRecord
-            self._update_task_record_on_attempt_terminal(attempt)
+            await self._update_task_record_on_attempt_terminal(attempt)
             return attempt
 
     async def fail_attempt(
@@ -606,7 +625,7 @@ class TaskStoreAdapter:
             attempt.touch()
             await asyncio.to_thread(self._save_attempts)
             # 同步更新底层 TaskRecord
-            self._update_task_record_on_attempt_terminal(attempt)
+            await self._update_task_record_on_attempt_terminal(attempt)
             return attempt
 
     async def find_by_idempotency_key(self, key: str) -> TaskAttempt | None:

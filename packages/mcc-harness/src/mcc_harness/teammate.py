@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from mcc_core import ToolContext, ToolOutput
 from mcc_core.runtime import TaskStatus
@@ -29,11 +29,8 @@ from .mailbox import MessageBus
 from .permission import PermissionChecker
 from .plan import PlanStore
 from .runtime.base import (
-    RuntimeResult,
     RuntimeStatus,
     RuntimeStopTimeoutError,
-    WaitTimeoutError,
-    _terminal_result,
 )
 from .runtime.state_machine import _PERSISTENT_TRANSITIONS
 
@@ -225,19 +222,10 @@ class TeammateInfo:
     last_transition: str | None = None
 
 
-@runtime_checkable
-class TeammateExecutor(Protocol):
-    """可注入的执行器协议：替代 TeammateRuntime._do_work 的默认执行逻辑。"""
-
-    async def execute(self, runtime: TeammateRuntime) -> None:
-        """执行当前任务，负责状态迁移和结果回流。"""
-        ...
-
-
 class TeammateRuntime:
     """长驻 teammate 运行时：asyncio.Task 驱动的 WORK/IDLE 循环。
 
-    WORK：consume inbox → 处理消息 → 有任务则执行 AgentLoop.run。
+    WORK：consume inbox → 处理消息 → 有任务则经 AgentFactory 装配执行。
     IDLE：尝试 claim 下一个 ready task → 有则 WORK → 无则等待唤醒。
     lead 通过 ``notify`` 唤醒，通过 ``shutdown`` 请求退出。
     """
@@ -255,7 +243,6 @@ class TeammateRuntime:
         hooks: HookRegistry | None = None,
         permission: PermissionChecker | None = None,
         lead_name: str = LEAD_NAME,
-        executor: TeammateExecutor | None = None,
         agent_factory: Any | None = None,
     ) -> None:
         self.spec = spec
@@ -269,7 +256,6 @@ class TeammateRuntime:
         self._hooks = hooks
         self._permission = permission
         self._lead_name = lead_name
-        self._executor = executor
         self._agent_factory = agent_factory
 
         self._task: asyncio.Task[None] | None = None
@@ -471,56 +457,6 @@ class TeammateRuntime:
                 await asyncio.gather(self._task, return_exceptions=True)
                 raise RuntimeStopTimeoutError(self.runtime_id, timeout) from None
 
-    async def stop(self, *, timeout: float = 5.0) -> None:
-        """AgentRuntime Protocol：委托 shutdown。"""
-        await self.shutdown(timeout=timeout)
-
-    def cancel(self) -> None:
-        """AgentRuntime Protocol：发送取消信号。"""
-        if not self.alive:
-            return
-        if self._current.cancel_token is not None:
-            self._current.cancel_token.set()
-        self.notify()
-
-    async def wait_done(self, *, timeout: float | None = None) -> RuntimeResult:
-        """AgentRuntime Protocol：等待到达终态，返回 RuntimeResult。"""
-        if self._task is None:
-            return _terminal_result(
-                self.runtime_id,
-                RuntimeStatus.SHUTDOWN,
-                summary="not started",
-            )
-        try:
-            if timeout is not None:
-                await asyncio.wait_for(asyncio.shield(self._task), timeout=timeout)
-            else:
-                await asyncio.shield(self._task)
-        except WaitTimeoutError:
-            raise
-        except TimeoutError:
-            raise WaitTimeoutError(
-                self.runtime_id,
-                timeout or 0.0,
-            ) from None
-        except asyncio.CancelledError:
-            pass
-
-        status = self.runtime_status
-        if status == RuntimeStatus.SHUTDOWN:
-            summary = "shutdown"
-        elif status == RuntimeStatus.FAILED:
-            summary = "teammate failed"
-        elif status == RuntimeStatus.CANCELLED:
-            summary = "cancelled"
-        else:
-            summary = f"stopped (status={status.value})"
-        return _terminal_result(
-            self.runtime_id,
-            status,
-            summary=summary,
-        )
-
     def info(self) -> TeammateInfo:
         last = None
         if self._last_transition is not None:
@@ -680,9 +616,8 @@ class TeammateMessageAdapter:
 class TeammateExecutionService:
     """通过注入的 AgentExecutor 执行 RuntimeTask，含 Plan/Worktree/Result 回写。
 
-    从 TeammateRuntime._do_work 提取执行逻辑，但用 AgentExecutor 替代内嵌的
-    AgentLoop 构建，使执行路径可独立于旧 TeammateRuntime 主循环。
-    不管理 TeammateRuntime 状态机，只负责执行与结果回写。
+    用 AgentExecutor 替代内嵌的 AgentLoop 构建，使执行路径可独立于
+    TeammateRuntime 主循环。不管理 TeammateRuntime 状态机，只负责执行与结果回写。
     """
 
     def __init__(

@@ -62,7 +62,7 @@ _RUN_STREAMING_WHITELIST: dict[str, set[int]] = {
 # submit_task / wait_task 旧兼容方法调用白名单
 # ---------------------------------------------------------------------------
 _SUBMIT_TASK_WHITELIST: dict[str, set[int]] = {
-    "mcc-harness/src/mcc_harness/teammate.py": {1065, 1109},
+    "mcc-harness/src/mcc_harness/teammate.py": {1000, 1044},
 }
 
 _WAIT_TASK_WHITELIST: dict[str, set[int]] = {}
