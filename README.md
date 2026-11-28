@@ -2,6 +2,8 @@
 
 一个用 Python / asyncio 从零构建的企业级 AI 编码助手：终端 TUI 对话、流式输出、工具调用、权限门控、会话持久化与子代理并行执行。
 
+[![视频展示](cover.png)](https://www.bilibili.com/video/BV1v91Nz6Ea9/?share_source=copy_web)
+
 ## 特性
 
 - **交互式 TUI** — 流式渲染、工具进度、成本面板、交互式权限确认（允许 / 总是允许 / 拒绝 / 附反馈拒绝）；slash 命令补全浮层（`/` 触发，↑↓ + Tab/Enter 导航补全）；底部 status bar 常驻模型 ID / 上下文占比颜色分级 / 缓存命中率 / 成本；每轮流结束追加 token 摘要；子代理 / teammate 调用以 `◇ {name}` 青色标识区分于普通工具
@@ -56,7 +58,7 @@
 ```
 
 | package | 职责 |
-|---|---|
+| --- | --- |
 | `mcc-core` | 核心类型：Message / ContentBlock / Tool / AgentEvent / AgentError |
 | `mcc-config` | 配置加载（settings.json，home + project 合并） |
 | `mcc-llm` | LLM provider 抽象与实现（Anthropic / OpenAI 兼容 / Mock） |
@@ -114,7 +116,7 @@ mcc --mock-script examples/write_then_read.json -p "write and read"
 ## CLI 速查
 
 | 命令 | 说明 |
-|---|---|
+| --- | --- |
 | `mcc` / `mcc tui` | 进入 TUI 交互模式 |
 | `mcc -p <prompt>` | headless 单次执行，stdout 输出答案 |
 | `mcc -p <prompt> --quiet` | 静默模式，只输出最终答案 |
@@ -133,7 +135,7 @@ mcc --mock-script examples/write_then_read.json -p "write and read"
 ## 文档
 
 | 文档 | 内容 |
-|---|---|
+| --- | --- |
 | [架构](docs/architecture.md) | 包依赖、事件流、Agent 主循环 |
 | [CLI 用法](docs/usage.md) | 全命令详解、TUI 按键、mock 脚本格式 |
 | [配置](docs/configuration.md) | settings.json、多类型模型解析、环境变量 |
